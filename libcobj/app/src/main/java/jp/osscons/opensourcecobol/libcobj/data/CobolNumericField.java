@@ -662,14 +662,16 @@ public class CobolNumericField extends AbstractCobolField {
 
         if (n > 0) {
             if (displayAddInt(data, firstDataIndex, size, n) != 0) {
-                for (int i = 0; i < osize; ++i) {
-                    data.setByte(firstDataIndex + i, tfield[i]);
-                }
                 CobolRuntimeException.setException(CobolExceptionId.COB_EC_SIZE_OVERFLOW);
                 if ((opt & CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW) > 0) {
+                    // ON SIZE ERROR指定時などは加算前の値に戻す
+                    for (int i = 0; i < osize; ++i) {
+                        data.setByte(firstDataIndex + i, tfield[i]);
+                    }
                     this.putSign(sign);
                     return CobolRuntimeException.code;
                 }
+                // それ以外はdisplayAddIntが格納した下位桁を残し,上位桁を切り捨てる
             }
         } else if (n < 0) {
             if (displaySubInt(data, firstDataIndex, size, -n) != 0) {
