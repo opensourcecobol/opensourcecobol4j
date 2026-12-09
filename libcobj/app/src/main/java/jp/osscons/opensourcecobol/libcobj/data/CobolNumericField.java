@@ -609,7 +609,10 @@ public class CobolNumericField extends AbstractCobolField {
 
     @Override
     public int subInt(int in) {
-        return this.addInt(-in, CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW);
+        if (in == 0) {
+            return 0;
+        }
+        return this.addInt(-in, defaultAddIntOption());
     }
 
     private int subInt(int in, int opt) {
@@ -618,7 +621,25 @@ public class CobolNumericField extends AbstractCobolField {
 
     @Override
     public int addInt(int in) {
-        return this.addInt(in, CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW);
+        if (in == 0) {
+            return 0;
+        }
+        return this.addInt(in, defaultAddIntOption());
+    }
+
+    /**
+     * オプションを受け取らないaddInt/subIntが桁あふれ時に使う格納オプションを返す.
+     *
+     * <p>libcob/numeric.cのcob_add_intと同様,切り捨て指定(BINARY-TRUNC)が有効な場合は加算前の値に戻し,
+     * 無効な場合は上位桁を切り捨てる. 切り捨て指定が無効なとき,ON SIZE ERROR無しのADD/SUBTRACTはこの経路を通る.
+     *
+     * @return 切り捨て指定が有効ならCOB_STORE_KEEP_ON_OVERFLOW, 無効なら0
+     */
+    private static int defaultAddIntOption() {
+        CobolModule module = CobolModule.getCurrentModule();
+        return module != null && module.flag_binary_truncate == 0
+                ? 0
+                : CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW;
     }
 
     private int addInt(int in, int opt) {
@@ -674,7 +695,20 @@ public class CobolNumericField extends AbstractCobolField {
                 // それ以外はdisplayAddIntが格納した下位桁を残し,上位桁を切り捨てる
             }
         } else if (n < 0) {
-            if (displaySubInt(data, firstDataIndex, size, -n) != 0) {
+            int ret = displaySubInt(data, firstDataIndex, size, -n);
+            if (ret == DISPLAY_SUB_OVERFLOW) {
+                CobolRuntimeException.setException(CobolExceptionId.COB_EC_SIZE_OVERFLOW);
+                if ((opt & CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW) > 0) {
+                    // ON SIZE ERROR指定時などは減算前の値に戻す
+                    for (int i = 0; i < osize; ++i) {
+                        data.setByte(firstDataIndex + i, tfield[i]);
+                    }
+                    this.putSign(sign);
+                    return CobolRuntimeException.getExceptionCode();
+                }
+                // それ以外は符号反転時と同じ補数処理で下位桁を求め,上位桁を切り捨てる
+            }
+            if (ret != DISPLAY_SUB_OK) {
                 for (int i = 0; i < size; ++i) {
                     byte val = data.getByte(firstDataIndex + i);
                     data.setByte(firstDataIndex + i, (byte) (9 - (val - 0x30) + 0x30));
@@ -734,7 +768,7 @@ public class CobolNumericField extends AbstractCobolField {
      * @param firstDataIndex dataにアクセスするときの開始位置
      * @param size 数字の桁数
      * @param n 加算する値
-     * @return オーバーフローが発生し,かつ切り捨て指定(BINARY-TRUNC)が有効な場合は1, それ以外は0
+     * @return オーバーフローが発生した場合は1, それ以外は0
      */
     private int displayAddInt(CobolDataStorage data, int firstDataIndex, int size, long n) {
         int carry = 0;
@@ -747,9 +781,6 @@ public class CobolNumericField extends AbstractCobolField {
             /* check for overflow */
             --sp;
             if (sp < firstDataIndex) {
-                if (CobolModule.getCurrentModule().flag_binary_truncate == 0) {
-                    return 0;
-                }
                 return 1;
             }
 
@@ -780,13 +811,30 @@ public class CobolNumericField extends AbstractCobolField {
             }
             data.setByte(sp, (byte) '0');
         }
-
-        if (CobolModule.getCurrentModule().flag_binary_truncate == 0) {
-            return 0;
-        }
         return 1;
     }
 
+    /** displaySubIntの戻り値: 減算結果が0以上 */
+    private static final int DISPLAY_SUB_OK = 0;
+
+    /** displaySubIntの戻り値: 減算結果が負になった(格納値は10のsize乗の補数) */
+    private static final int DISPLAY_SUB_NEGATIVE = 1;
+
+    /** displaySubIntの戻り値: 減算結果が負になり,その絶対値がsize桁に収まらない */
+    private static final int DISPLAY_SUB_OVERFLOW = 2;
+
+    /**
+     * libcob/numeric.cのdisplay_sub_intの実装
+     *
+     * <p>dataの数字からnを引き,結果を10のsize乗で割った余りをdataに格納する.
+     * 結果が負になった場合,呼び出し側で補数を取って符号を反転する必要がある.
+     *
+     * @param data 減算対象の数字データを保持するオブジェクト
+     * @param firstDataIndex dataにアクセスするときの開始位置
+     * @param size 数字の桁数
+     * @param n 減算する値(正の数)
+     * @return DISPLAY_SUB_OK, DISPLAY_SUB_NEGATIVE, DISPLAY_SUB_OVERFLOWのいずれか
+     */
     private static int displaySubInt(CobolDataStorage data, int firstDataIndex, int size, long n) {
         int carry = 0;
         int sp = firstDataIndex + size;
@@ -798,7 +846,17 @@ public class CobolNumericField extends AbstractCobolField {
             /* check for overflow */
             --sp;
             if (sp < firstDataIndex) {
-                return 1;
+                // nの桁数がsizeを超えた(ループ内なのでrest >= 1). 結果は必ず負になる.
+                // nのうちまだ引いていない上位部分をrest(10のsize乗単位)とし,
+                // 格納済みの値をxとすると,結果の絶対値は
+                //   借りがある場合: rest * 10^size + (10^size - x)
+                //   借りがない場合: rest * 10^size - x
+                // となり,これがsize桁に収まるのは借りがなくrest == 1かつx > 0のときだけ
+                long rest = i + n * 10L;
+                if (carry != 0 || rest >= 2 || isAllZeroDigits(data, firstDataIndex, size)) {
+                    return DISPLAY_SUB_OVERFLOW;
+                }
+                return DISPLAY_SUB_NEGATIVE;
             }
 
             /* perform subtraction */
@@ -815,7 +873,7 @@ public class CobolNumericField extends AbstractCobolField {
             }
         }
         if (carry == 0) {
-            return 0;
+            return DISPLAY_SUB_OK;
         }
 
         /* carry up */
@@ -827,11 +885,28 @@ public class CobolNumericField extends AbstractCobolField {
             }
             data.setByte(sp, (byte) (val - 1));
             if (val - 1 >= '0') {
-                return 0;
+                return DISPLAY_SUB_OK;
             }
             data.setByte(sp, (byte) '9');
         }
-        return 1;
+        return DISPLAY_SUB_NEGATIVE;
+    }
+
+    /**
+     * 数字データが全て'0'であるかどうかを判定する
+     *
+     * @param data 数字データを保持するオブジェクト
+     * @param firstDataIndex dataにアクセスするときの開始位置
+     * @param size 数字の桁数
+     * @return 全て'0'ならtrue
+     */
+    private static boolean isAllZeroDigits(CobolDataStorage data, int firstDataIndex, int size) {
+        for (int i = 0; i < size; ++i) {
+            if (data.getByte(firstDataIndex + i) != '0') {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
