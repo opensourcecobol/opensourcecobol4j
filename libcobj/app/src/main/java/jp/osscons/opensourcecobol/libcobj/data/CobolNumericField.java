@@ -612,11 +612,11 @@ public class CobolNumericField extends AbstractCobolField {
         if (in == 0) {
             return 0;
         }
-        return this.addInt(-in, defaultAddIntOption());
+        return this.addLong(-(long) in, defaultAddIntOption());
     }
 
     private int subInt(int in, int opt) {
-        return this.addInt(-in, opt);
+        return this.addLong(-(long) in, opt);
     }
 
     @Override
@@ -624,7 +624,7 @@ public class CobolNumericField extends AbstractCobolField {
         if (in == 0) {
             return 0;
         }
-        return this.addInt(in, defaultAddIntOption());
+        return this.addLong(in, defaultAddIntOption());
     }
 
     /**
@@ -642,12 +642,21 @@ public class CobolNumericField extends AbstractCobolField {
                 : CobolDecimal.COB_STORE_KEEP_ON_OVERFLOW;
     }
 
-    private int addInt(int in, int opt) {
+    /**
+     * 保持する数値データに整数を加算する.
+     *
+     * <p>subIntがInteger.MIN_VALUEの符号を反転してもあふれないよう,longで受け取る.
+     *
+     * @param in 加算する値
+     * @param opt 桁あふれ時の動作を指定する格納オプション
+     * @return 桁あふれ時に加算前の値に戻した場合は例外コード,それ以外は0
+     */
+    private int addLong(long in, int opt) {
         if (in == 0) {
             return 0;
         }
 
-        int n = in;
+        long n = in;
         CobolDataStorage data = this.getDataStorage();
         int firstDataIndex = this.getFirstDataIndex();
         int size = this.getFieldSize();
@@ -916,7 +925,7 @@ public class CobolNumericField extends AbstractCobolField {
                 && attr.getDigits() <= 9
                 && attr.getScale() == 0
                 && this.getAttribute().getScale() == 0) {
-            return this.addInt(field.getInt(), opt);
+            return this.addLong(field.getInt(), opt);
         } else {
             return super.add(field, opt);
         }

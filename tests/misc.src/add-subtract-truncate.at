@@ -336,7 +336,7 @@ after: -007
 
 AT_CLEANUP
 
-AT_SETUP([ADD to a COMP-3 item across zero with -fnotrunc])
+AT_SETUP([ADD/SUBTRACT a COMP-3 item across zero with -fnotrunc])
 
 AT_DATA([prog.cbl], [
        IDENTIFICATION DIVISION.
@@ -347,6 +347,8 @@ AT_DATA([prog.cbl], [
        01 P3 PIC S9(3) COMP-3.
        01 U3 PIC 9(3) COMP-3.
        01 PS PIC S9(2)V9 COMP-3.
+       01 PL PIC S9(11) COMP-3.
+       01 CB PIC S9(3)V9 COMP.
        PROCEDURE DIVISION.
       *> -99 + 1300 = 1201
            MOVE -99 TO P4.
@@ -380,6 +382,26 @@ AT_DATA([prog.cbl], [
            MOVE 1.5 TO PS.
            ADD -200 TO PS.
            DISPLAY "8: " PS.
+      *> SUBTRACT: -99 - (-1092) = 993
+           MOVE -99 TO P3.
+           SUBTRACT -1092 FROM P3.
+           DISPLAY "9: " P3.
+      *> SUBTRACT: 99 - 1300 = -1201
+           MOVE 99 TO P4.
+           SUBTRACT 1300 FROM P4.
+           DISPLAY "10: " P4.
+      *> SUBTRACT from an unsigned item: 5 - 1000 = -995 stores 995
+           MOVE 5 TO U3.
+           SUBTRACT 1000 FROM U3.
+           DISPLAY "11: " U3.
+      *> SUBTRACT from a COMP-3 item with 10 or more digits: 5 - 12 = -7
+           MOVE 5 TO PL.
+           SUBTRACT 12 FROM PL.
+           DISPLAY "12: " PL.
+      *> SUBTRACT from a binary item with a decimal part: 10.5 - 3 = 7.5
+           MOVE 10.5 TO CB.
+           SUBTRACT 3 FROM CB.
+           DISPLAY "13: " CB.
            STOP RUN.
 ])
 
@@ -393,6 +415,52 @@ AT_CHECK([java prog], [0],
 6: +000
 7: +95.1
 8: -98.5
+9: +993
+10: -1201
+11: 995
+12: -00000000007
+13: +007.5
+])
+
+AT_CLEANUP
+
+AT_SETUP([ADD/SUBTRACT a binary item with P scaling])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 PC PIC S9(3)P(2) COMP-5.
+       01 O  PIC -(6)9.
+       PROCEDURE DIVISION.
+           MOVE 1200 TO PC.
+           SUBTRACT 500 FROM PC.
+           MOVE PC TO O.
+           DISPLAY "1: " O.
+           MOVE 1200 TO PC.
+           ADD 500 TO PC.
+           MOVE PC TO O.
+           DISPLAY "2: " O.
+      *> 1200 - 550 = 650 is stored as 600
+           MOVE 1200 TO PC.
+           SUBTRACT 550 FROM PC.
+           MOVE PC TO O.
+           DISPLAY "3: " O.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} prog.cbl])
+AT_CHECK([java prog], [0],
+[1:     700
+2:    1700
+3:     600
+])
+AT_CHECK([${COBJ} -fnotrunc prog.cbl])
+AT_CHECK([java prog], [0],
+[1:     700
+2:    1700
+3:     600
 ])
 
 AT_CLEANUP
