@@ -853,10 +853,10 @@ public class CobolNumericField extends AbstractCobolField {
                 //   借りがない場合: rest * 10^size - x
                 // となり,これがsize桁に収まるのは借りがなくrest == 1かつx > 0のときだけ
                 long rest = i + n * 10L;
-                if (carry != 0 || rest >= 2 || isAllZeroDigits(data, firstDataIndex, size)) {
-                    return DISPLAY_SUB_OVERFLOW;
+                if (carry == 0 && rest == 1 && !isAllZeroDigits(data, firstDataIndex, size)) {
+                    return DISPLAY_SUB_NEGATIVE;
                 }
-                return DISPLAY_SUB_NEGATIVE;
+                return DISPLAY_SUB_OVERFLOW;
             }
 
             /* perform subtraction */
