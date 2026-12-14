@@ -299,3 +299,100 @@ AT_CHECK([java prog], [0],
 ])
 
 AT_CLEANUP
+
+AT_SETUP([PERFORM VARYING a COMP-3 item across zero])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 P  PIC S9(3) COMP-3.
+       PROCEDURE DIVISION.
+           PERFORM VARYING P FROM -5 BY 3 UNTIL P > 5
+             DISPLAY P
+           END-PERFORM.
+           DISPLAY "after: " P.
+           PERFORM VARYING P FROM 5 BY -3 UNTIL P < -5
+             DISPLAY P
+           END-PERFORM.
+           DISPLAY "after: " P.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} prog.cbl])
+AT_CHECK([java prog], [0],
+[-005
+-002
++001
++004
+after: +007
++005
++002
+-001
+-004
+after: -007
+])
+
+AT_CLEANUP
+
+AT_SETUP([ADD to a COMP-3 item across zero with -fnotrunc])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 P4 PIC S9(4) COMP-3.
+       01 P3 PIC S9(3) COMP-3.
+       01 U3 PIC 9(3) COMP-3.
+       01 PS PIC S9(2)V9 COMP-3.
+       PROCEDURE DIVISION.
+      *> -99 + 1300 = 1201
+           MOVE -99 TO P4.
+           ADD 1300 TO P4.
+           DISPLAY "1: " P4.
+      *> 99 + (-1300) = -1201
+           MOVE 99 TO P4.
+           ADD -1300 TO P4.
+           DISPLAY "2: " P4.
+      *> The operand has more digits than the item: -99 + 1092 = 993
+           MOVE -99 TO P3.
+           ADD 1092 TO P3.
+           DISPLAY "3: " P3.
+      *> -99 + 1300 = 1201 is truncated to 201
+           MOVE -99 TO P3.
+           ADD 1300 TO P3.
+           DISPLAY "4: " P3.
+      *> Unsigned: 5 + (-1000) = -995 stores 995
+           MOVE 5 TO U3.
+           ADD -1000 TO U3.
+           DISPLAY "5: " U3.
+      *> -99 + 1099 = 1000 is truncated to 0
+           MOVE -99 TO P3.
+           ADD 1099 TO P3.
+           DISPLAY "6: " P3.
+      *> With a decimal part: -9.9 + 105 = 95.1,
+      *> 1.5 + (-200) = -198.5 is truncated to -98.5
+           MOVE -9.9 TO PS.
+           ADD 105 TO PS.
+           DISPLAY "7: " PS.
+           MOVE 1.5 TO PS.
+           ADD -200 TO PS.
+           DISPLAY "8: " PS.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} -fnotrunc prog.cbl])
+AT_CHECK([java prog], [0],
+[1: +1201
+2: -1201
+3: +993
+4: +201
+5: 995
+6: +000
+7: +95.1
+8: -98.5
+])
+
+AT_CLEANUP
