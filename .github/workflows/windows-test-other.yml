@@ -43,6 +43,17 @@ jobs:
         cd win
         ./make-install.ps1
 
+    # m.at extracts the generated jar with unzip, which the Windows runner
+    # images no longer provide.
+    - name: Install unzip
+      shell: bash
+      run: |
+        if ! command -v unzip > /dev/null; then
+          choco install unzip -y --no-progress
+        fi
+        command -v unzip
+        unzip -v > /dev/null
+
     - name: Set up test environment
       shell: bash
       run: |
