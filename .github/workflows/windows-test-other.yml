@@ -32,6 +32,18 @@ jobs:
         name: cobj.exe
         path: win/x64/Release/
 
+    # m.at of command-line-options extracts the generated jar with unzip,
+    # which the Windows runner images no longer provide
+    - name: Install unzip
+      if: inputs.test-name == 'command-line-options'
+      shell: bash
+      run: |
+        if ! command -v unzip > /dev/null; then
+          choco install unzip -y --no-progress
+        fi
+        command -v unzip
+        unzip -v > /dev/null
+
     - name: Install Java
       uses: actions/setup-java@v6
       with:
