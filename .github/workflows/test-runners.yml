@@ -1,0 +1,26 @@
+name: Tests of the test runner
+
+# Tests test-all itself (ci-tests/). A bug in the test runner can hide
+# failing tests, so it is tested on its own: with fake tasks, in seconds,
+# without building anything.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout opensource COBOL 4J
+        uses: actions/checkout@v7
+
+      - name: Run shellcheck
+        run: shellcheck --severity=error test-all ci-tests/*.sh
+
+      # Each test works in its own temporary directory.
+      - name: Test test-all
+        run: ci-tests/test-all.test.sh

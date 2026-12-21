@@ -1,0 +1,152 @@
+name: test-all
+
+# Builds opensource COBOL 4J and runs the Linux tests with ./test-all in a
+# single job. test-all runs the tasks in parallel and starts only the builds
+# and the PostgreSQL server that the selected tasks need, so one job replaces
+# the separate build, autotest, NIST, ESQL and cobj-api jobs.
+#
+# The callers split the tests by character set (each job builds only one
+# compiler) and into shards with `--shard`. They run gradle-seed.yml before
+# it: the jobs read the Gradle cache of that job.
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      charset:
+        description: "sjis or utf8"
+        required: true
+        type: string
+      shard:
+        description: "K/N, passed to test-all --shard"
+        required: false
+        type: string
+        default: "1/1"
+      image:
+        description: "The CI image for the OS (ci-image.yml), or empty to install the packages here"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ${{ inputs.image || inputs.os }}
+      # The CI images are in GitHub Container Registry: the runner logs in to
+      # it. Without a CI image there are no credentials (empty strings in them
+      # are an error), so the plain distribution images are pulled from
+      # Docker Hub without them.
+      credentials: ${{ inputs.image && fromJSON(format('{{"username":"{0}","password":"{1}"}}', github.actor, secrets.GITHUB_TOKEN)) || fromJSON('{}') }}
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      # The Gradle cache is the one that the job gradle-seed (gradle-seed.yml)
+      # fills and saves before this job: setup-gradle names a cache after the
+      # job ID unless told otherwise. The test-all jobs only read it. If each
+      # job saved its own, the first to end would win: often one that failed
+      # early, with a part of the dependencies.
+      GRADLE_BUILD_ACTION_CACHE_KEY_JOB: gradle-seed
+    defaults:
+      run:
+        # Steps in a container job run with sh unless told otherwise
+        shell: bash
+    steps:
+      # Without a CI image: git first, so that actions/checkout makes a git
+      # repository (test-all copies the work tree with git ls-files), and tar
+      # and gzip, which setup-java and the Gradle cache need; then the rest
+      # from the install script of the image
+      - name: Install git (no CI image)
+        if: inputs.image == ''
+        env:
+          OS: ${{ inputs.os }}
+        run: |
+          case $OS in
+          ubuntu:*) apt-get update -y && apt-get install -y --no-install-recommends git ca-certificates ;;
+          almalinux:*) dnf install -y git ;;
+          amazonlinux:*) dnf install -y git tar gzip ;;
+          esac
+
+      # The tests run on Java 11. The setup-java run last sets JAVA_HOME and
+      # PATH, which test-all uses for the build and the Gradle tasks: Java 21
+      # on Ubuntu.
+      - uses: actions/setup-java@v6
+        id: java11
+        with:
+          distribution: 'temurin'
+          java-version: '11'
+
+      - name: Checkout opensource COBOL 4J
+        uses: actions/checkout@v7
+
+      - name: Install dependencies (no CI image)
+        if: inputs.image == ''
+        env:
+          OS: ${{ inputs.os }}
+        run: bash "ci/images/${OS/:/-}/install-deps.sh"
+
+      - uses: actions/setup-java@v6
+        if: inputs.os == 'ubuntu:24.04'
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+          cache-read-only: true
+
+      - name: Run test-all
+        env:
+          TEST_ALL_TEST_JAVA_HOME: ${{ steps.java11.outputs.path }}
+          CHARSET: ${{ inputs.charset }}
+          SHARD: ${{ inputs.shard }}
+          OS: ${{ inputs.os }}
+          # A task that hangs must time out before the job does, so that the
+          # logs are printed and uploaded
+          TEST_ALL_TIMEOUT: 2400
+          # A skipped task means a missing tool here, not an expected skip
+          TEST_ALL_STRICT: 1
+        run: |
+          # test-all copies the work tree with git ls-files. The checkout is
+          # owned by another user than the container's root.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ "$CHARSET" = utf8 ]; then
+            tasks=('test:utf8:*' 'nist:utf8:*' 'esql:utf8:*')
+          else
+            # unit:libcobj is what `make test-cobj-api` runs
+            tasks=('test:sjis:*' 'nist:sjis:*' 'esql:sjis:*' 'unit:libcobj')
+            if [ "$OS" = 'ubuntu:24.04' ]; then
+              tasks+=('esql:examples')
+            fi
+          fi
+          ./test-all --shard "$SHARD" "${tasks[@]}"
+
+      - name: Get the artifact name
+        if: failure()
+        env:
+          NAME: test-all-${{ inputs.os }}-${{ inputs.charset }}-${{ inputs.shard }}
+        run: echo "ARTIFACT_NAME=$NAME" | tr ':/' '--' >> "$GITHUB_ENV"
+
+      - name: Upload log files if tests fail
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: |
+            .test-all/logs/
+            .test-all/tree-*/tests/*.dir/
+            .test-all/tree-*/tests/*.p[0-9]*/*.dir/
+            .test-all/tree-*/tests/cobol85/*/report.txt
+            .test-all/tree-unit/libcobj/app/build/reports/tests/
+            .test-all/pg/server.log
+          # Everything is under .test-all/, which upload-artifact skips by default
+          include-hidden-files: true
+          if-no-files-found: warn

@@ -86,3 +86,6 @@ configure~
 *.gcda
 *.gcno
 report.html
+
+# ./test-all の作業ディレクトリ(複製したソースツリー、ログ、PostgreSQLのデータ)
+/.test-all/

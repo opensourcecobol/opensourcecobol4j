@@ -196,7 +196,7 @@ PostgreSQL コンテナを使う autotest スイートを以下のディレク�
 | `tests/esql-misc.src/` | カーソル / PREPARE / EXECUTE 等 |
 | `tests/esql-utf8.src/` | UTF-8 ビルド時の対応 |
 
-各スイートは `make <name>` で生成され、`./<name>` でローカル実行できます (PostgreSQL コンテナが必要)。CI からは `.github/workflows/test-esql.yml` 経由で実行されます。
+各スイートは `make <name>` で生成され、`./<name>` でローカル実行できます (PostgreSQL サーバーが必要。接続先は `tests/embed_db_info.sh` で指定します)。Linux の CI ではトップディレクトリの `./test-all` で実行されます (タスク `esql:sjis:<name>` と `esql:utf8:esql-utf8`、`.github/workflows/test-all.yml` 経由)。`./test-all` は専用の PostgreSQL サーバーを起動します。また `esql:examples` タスクは `example/esql/` のプログラムをビルドして実行します。詳細は [CONTRIBUTING_JP.md](../CONTRIBUTING_JP.md) の「テストの実行」を参照してください。
 
 ### libcobj 単体テスト (`libcobj/app/src/test/.../sql/`)
 

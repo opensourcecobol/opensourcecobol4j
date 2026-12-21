@@ -1,14 +1,11 @@
 name: test on pull request
 
+# Runs for every pull request, also one that changes only documentation:
+# pr-checks below is the one check to require, and a required check of a run
+# that never started blocks the merge. No paths-ignore here.
 on:
   pull_request:
     types: [opened, reopened, synchronize]
-    paths-ignore:
-      - "*.md"
-      - "ChangeLog"
-      - "NEWS"
-      - "README"
-      - "COPYING"
   workflow_dispatch:
 
 concurrency:
@@ -26,143 +23,53 @@ jobs:
     needs: check-workflows
     uses: ./.github/workflows/unit-test.yml
 
-  build:
+  # Tests of test-all, which runs the tests below
+  test-runners:
     needs: check-workflows
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/build.yml
-    with:
-      os: ${{ matrix.os }}
+    uses: ./.github/workflows/test-runners.yml
 
-  build-utf8:
+  # Images with the packages the Linux test jobs need (ci/images/)
+  ci-image:
     needs: check-workflows
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/build.yml
-    with:
-      os: ${{ matrix.os }}
-      configure-args: --enable-utf8
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci-image.yml
 
-  run-test-other:
-    needs: build
-    strategy:
-      matrix:
-        test_name:
-          - "command-line-options"
-          - "data-rep"
-          - "i18n_sjis"
-          - "jp-compat"
-          - "run"
-          - "syntax"
-          - "cobj-idx"
-          - "misc"
-          - "file-lock"
-          - "file-lock2"
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-other.yml
+  # Fills the Gradle cache that test-all reads, and hands the dependencies
+  # to the Docker build of docker-image (gradle-seed.yml), so that they are
+  # not downloaded from Maven Central by each job. It does not fail because
+  # of them.
+  gradle-seed:
+    needs: check-workflows
+    uses: ./.github/workflows/gradle-seed.yml
     with:
-      test-name: ${{ matrix.test_name }}
-      os: ${{ matrix.os }}
+      upload-artifact: true
 
-  run-test-other-utf8:
-    needs: build-utf8
+  # Builds and runs the Linux tests with ./test-all: each job builds one
+  # compiler (Shift_JIS or UTF-8) and runs a third of its tests. If ci-image
+  # fails, its outputs are empty and the jobs install the packages themselves.
+  test-all:
+    # Also when ci-image or gradle-seed fails (test-all then installs the
+    # packages, and Gradle downloads the dependencies), but not when the
+    # workflows are broken
+    needs: [check-workflows, ci-image, gradle-seed]
+    if: ${{ !cancelled() && needs.check-workflows.result == 'success' }}
     strategy:
       fail-fast: false
       matrix:
-        test_name:
-          - "command-line-options"
-          - "data-rep"
-          - "cobol_utf8"
-          #- "i18n_utf8"
-          - "jp-compat"
-          - "run"
-          - "syntax"
-          - "cobj-idx"
-          - "file-lock"
-          - "file-lock2"
-          #- "misc"
         os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-other.yml
-    with:
-      test-name: ${{ matrix.test_name }}
-      os: ${{ matrix.os }}
-      configure-args: --enable-utf8
-
-  run-test-esql:
-    needs: build
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-esql.yml
+        charset: ["sjis", "utf8"]
+        shard: ["1/3", "2/3", "3/3"]
+    uses: ./.github/workflows/test-all.yml
+    permissions:
+      contents: read
+      packages: read
     with:
       os: ${{ matrix.os }}
-
-  run-test-esql-utf8:
-    needs: build-utf8
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-esql-utf8.yml
-    with:
-      os: ${{ matrix.os }}
-
-  run-test-esql-examples:
-    needs: build
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04"]
-    uses: ./.github/workflows/test-esql-examples.yml
-    with:
-      os: ${{ matrix.os }}
-
-  run-test-cobj-api:
-    needs: build
-    strategy:
-      matrix:
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-cobj-api.yml
-    with:
-      os: ${{ matrix.os }}
-
-  run-test-nist:
-    needs: build
-    strategy:
-      matrix:
-        test_name: ["IC", "IF", "IX", "NC", "OB", "RL", "SG", "SM", "SQ", "ST"]
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-nist.yml
-    with:
-      test-name: ${{ matrix.test_name }}
-      check-result: true
-      os: ${{ matrix.os }}
-
-  run-test-nist-utf8:
-    needs: build-utf8
-    strategy:
-      fail-fast: false
-      matrix:
-        test_name: ["IC", "IF", "IX", "NC", "OB", "RL", "SG", "SM", "SQ", "ST"]
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-nist.yml
-    with:
-      test-name: ${{ matrix.test_name }}
-      check-result: true
-      os: ${{ matrix.os }}
-      configure-args: --enable-utf8
-
-  run-test-nist-extra:
-    needs: build
-    strategy:
-      matrix:
-        test_name: ["CM", "DB", "RW"]
-        os: ["ubuntu:24.04", "almalinux:9", "amazonlinux:2023"]
-    uses: ./.github/workflows/test-nist.yml
-    with:
-      test-name: ${{ matrix.test_name }}
-      check-result: false
-      os: ${{ matrix.os }}
+      charset: ${{ matrix.charset }}
+      shard: ${{ matrix.shard }}
+      image: ${{ matrix.os == 'ubuntu:24.04' && needs.ci-image.outputs.ubuntu || matrix.os == 'almalinux:9' && needs.ci-image.outputs.almalinux || matrix.os == 'amazonlinux:2023' && needs.ci-image.outputs.amazonlinux || '' }}
 
   javadoc:
     needs: check-workflows
@@ -223,5 +130,36 @@ jobs:
     uses: ./.github/workflows/check-dev-container.yml
 
   docker-image:
-    needs: check-workflows
+    needs: [check-workflows, gradle-seed]
+    if: ${{ !cancelled() && needs.check-workflows.result == 'success' }}
     uses: ./.github/workflows/docker-image.yml
+    with:
+      gradle-deps: true
+
+  # The one check to require in the branch protection or ruleset of the
+  # default branch. It always runs, because a skipped required check counts
+  # as passed, and fails unless every other job passed. Add every job of this
+  # file to its needs.
+  pr-checks:
+    if: always()
+    needs:
+      - check-workflows
+      - unit-test
+      - test-runners
+      - ci-image
+      - gradle-seed
+      - test-all
+      - javadoc
+      - check-missing-javadoc
+      - windows-build
+      - windows-test
+      - windows-generate-test-scripts
+      - windows-test-other
+      - static-analysis
+      - check-dev-container
+      - docker-image
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail if a job did not pass
+        if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped'))
+        run: exit 1
