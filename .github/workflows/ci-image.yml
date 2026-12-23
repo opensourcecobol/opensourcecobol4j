@@ -1,0 +1,208 @@
+name: CI images
+
+# Finds, or builds once, the images with the packages that the Linux test jobs
+# need (ci/images/<name>/). The tag of an image is a
+# hash of its directory, so a run never uses an image made from other files.
+# The scheduled ci-image-refresh.yml rebuilds the images daily and deletes the
+# ones no branch uses (prune).
+#
+# The outputs name an image by its tag, so a rerun gets the image the tag
+# names then. An output is empty when the image is neither there nor can be
+# pushed (a pull request from a fork): the jobs then install the packages
+# themselves.
+
+on:
+  workflow_call:
+    inputs:
+      rebuild:
+        description: "Build and push the images even if they exist"
+        required: false
+        type: boolean
+        default: false
+      prune:
+        description: "Delete the other images that were not pushed in the last 7 days"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      ubuntu:
+        description: "The image for ubuntu:24.04, or empty"
+        value: ${{ jobs.image.outputs.ubuntu }}
+      almalinux:
+        description: "The image for almalinux:9, or empty"
+        value: ${{ jobs.image.outputs.almalinux }}
+      amazonlinux:
+        description: "The image for amazonlinux:2023, or empty"
+        value: ${{ jobs.image.outputs.amazonlinux }}
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      ubuntu: ${{ steps.images.outputs.ubuntu }}
+      almalinux: ${{ steps.images.outputs.almalinux }}
+      amazonlinux: ${{ steps.images.outputs.amazonlinux }}
+    steps:
+      # A pull request from a fork cannot push packages: do not spend minutes
+      # building an image that cannot be pushed. A skipped step has the
+      # outcome skipped, which the steps below take as not logged in.
+      - name: Log in to GitHub Container Registry
+        id: login
+        if: github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+
+      - name: Checkout opensource COBOL 4J
+        uses: actions/checkout@v7
+
+      # The images are looked up, and built if needed, at the same time.
+      - name: Find or build the images
+        id: images
+        env:
+          REBUILD: ${{ inputs.rebuild }}
+          OWNER: ${{ github.repository_owner }}
+          REPOSITORY: ${{ github.repository }}
+          LOGGED_IN: ${{ steps.login.outcome }}
+        run: |
+          owner=${OWNER,,}
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' |
+              python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])'
+          }
+          # find_or_build KEY NAME: writes the image of ci/images/NAME, or
+          # nothing, to $RUNNER_TEMP/KEY
+          find_or_build() {
+            local key=$1 name=$2 dir=ci/images/$2 hash ref
+            hash=$(cd "$dir" && find . -type f -print0 | LC_ALL=C sort -z |
+              xargs -0 sha256sum | sha256sum | awk '{print $1}')
+            ref=ghcr.io/$owner/opensourcecobol4j-ci:$name-$hash
+            : > "$RUNNER_TEMP/$key"
+            # The image that the tag names before a rebuild may be what a job
+            # is pulling meanwhile: the prune step keeps it
+            if [ "$REBUILD" = true ]; then
+              digest_of "$ref" > "$RUNNER_TEMP/$key.previous" 2> /dev/null || true
+            fi
+            if [ "$REBUILD" != true ] && docker manifest inspect "$ref" > /dev/null 2>&1; then
+              echo "$ref is there"
+            elif [ "$LOGGED_IN" = success ] &&
+              docker build --pull \
+                --label "org.opencontainers.image.source=https://github.com/$REPOSITORY" \
+                -t "$ref" "$dir" > "$RUNNER_TEMP/$key.build.log" 2>&1 &&
+              docker push "$ref" > /dev/null; then
+              echo "built and pushed $ref"
+            else
+              [ -f "$RUNNER_TEMP/$key.build.log" ] && tail -n 50 "$RUNNER_TEMP/$key.build.log"
+              echo "::warning title=ci-image::no image $ref; the jobs install the packages themselves"
+              return 1
+            fi
+            echo "$ref" > "$RUNNER_TEMP/$key"
+          }
+          find_or_build ubuntu ubuntu-24.04 & ubuntu=$!
+          find_or_build almalinux almalinux-9 & almalinux=$!
+          find_or_build amazonlinux amazonlinux-2023 & amazonlinux=$!
+          status=0
+          wait $ubuntu || status=1
+          wait $almalinux || status=1
+          wait $amazonlinux || status=1
+          for key in ubuntu almalinux amazonlinux; do
+            echo "$key=$(cat "$RUNNER_TEMP/$key")" | tee -a "$GITHUB_OUTPUT"
+          done
+          # The daily rebuild has no other way to tell that it is broken
+          if [ "$REBUILD" = true ]; then
+            exit $status
+          fi
+
+      # Only after all the images are there: if one could not be built, the
+      # older one may still be what the runs use. A failure to delete is a
+      # warning, not a failed run. Kept are:
+      # - the images just built, and the ones their tags named before;
+      # - the image of the ci/images/ of every branch of the repository, so
+      #   that a branch that changed ci/images/ keeps its image while it lives;
+      # - every version pushed in the last 7 days.
+      # An image that is kept also keeps the manifests it lists (an image
+      # index), which GHCR has as untagged versions of their own.
+      - name: Delete the old images
+        if: inputs.prune && steps.login.outcome == 'success' && steps.images.outputs.ubuntu != '' && steps.images.outputs.almalinux != '' && steps.images.outputs.amazonlinux != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+          UBUNTU: ${{ steps.images.outputs.ubuntu }}
+          ALMALINUX: ${{ steps.images.outputs.almalinux }}
+          AMAZONLINUX: ${{ steps.images.outputs.amazonlinux }}
+        run: |
+          export LC_ALL=C
+          owner=${OWNER,,}
+          image=ghcr.io/$owner/opensourcecobol4j-ci
+          digest_of() {
+            docker buildx imagetools inspect "$1" --format '{{json .Manifest}}' |
+              python3 -c 'import json, sys; print(json.load(sys.stdin)["digest"])'
+          }
+          # keep_image REF: keeps the image REF and the manifests it lists.
+          # Any failure stops the step before anything is deleted.
+          keep=" "
+          keep_image() {
+            local digest
+            digest=$(digest_of "$1")
+            [ -n "$digest" ]
+            keep="$keep$digest $(docker buildx imagetools inspect --raw "$1" |
+              python3 -c 'import json, sys; print(" ".join(m["digest"] for m in json.load(sys.stdin).get("manifests", [])))') "
+          }
+          keep_image "$UBUNTU"
+          keep_image "$ALMALINUX"
+          keep_image "$AMAZONLINUX"
+          for f in "$RUNNER_TEMP"/*.previous; do
+            if [ -s "$f" ]; then
+              keep_image "$image@$(cat "$f")"
+            fi
+          done
+          # The tag of each branch, computed as in the step above
+          git fetch -q --no-tags --depth=1 origin '+refs/heads/*:refs/remotes/origin/*'
+          for branch in $(git for-each-ref --format='%(refname)' refs/remotes/origin); do
+            for name in ubuntu-24.04 almalinux-9 amazonlinux-2023; do
+              git cat-file -e "$branch:ci/images/$name" 2> /dev/null || continue
+              rm -rf "$RUNNER_TEMP/tree" && mkdir "$RUNNER_TEMP/tree"
+              git archive "$branch" "ci/images/$name" | tar -x -C "$RUNNER_TEMP/tree"
+              hash=$(cd "$RUNNER_TEMP/tree/ci/images/$name" && find . -type f -print0 | sort -z |
+                xargs -0 sha256sum | sha256sum | awk '{print $1}')
+              if docker manifest inspect "$image:$name-$hash" > /dev/null 2>&1; then
+                echo "keeping $name-$hash (${branch#refs/remotes/origin/})"
+                keep_image "$image:$name-$hash"
+              fi
+            done
+          done
+          if [ "$(gh api "users/$OWNER" --jq .type)" = Organization ]; then
+            versions=orgs/$OWNER/packages/container/opensourcecobol4j-ci/versions
+          else
+            versions=users/$OWNER/packages/container/opensourcecobol4j-ci/versions
+          fi
+          # Read the whole list before deleting, page by page
+          : > "$RUNNER_TEMP/versions"
+          for ((page = 1; ; page++)); do
+            gh api "$versions?per_page=100&page=$page" \
+              --jq '.[] | "\(.id) \(.name) \(.updated_at) \(.metadata.container.tags | join(","))"' > "$RUNNER_TEMP/page"
+            [ -s "$RUNNER_TEMP/page" ] || break
+            cat "$RUNNER_TEMP/page" >> "$RUNNER_TEMP/versions"
+          done
+          # The times are ISO 8601 in UTC, so they compare as strings
+          since=$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)
+          failed=0
+          while read -r id digest updated tags; do
+            case $keep in *" $digest "*) continue ;; esac
+            [[ $updated < $since ]] || continue
+            echo "deleting $digest (${tags:-untagged}, pushed $updated)"
+            gh api -X DELETE "$versions/$id" > /dev/null || failed=1
+          done < "$RUNNER_TEMP/versions"
+          if [ $failed -ne 0 ]; then
+            echo "::warning title=ci-image::could not delete some of the older images"
+          fi

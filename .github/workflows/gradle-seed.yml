@@ -1,0 +1,152 @@
+name: gradle-seed
+
+# Fills the Gradle cache that the test-all jobs read, so that the CI does not
+# download the dependencies of the Gradle builds from Maven Central, which
+# answers 429 (Too Many Requests) to the runners when they ask for many at a
+# time. The callers run it first in every run:
+#
+# - The job restores the cache of the job ID gradle-seed (setup-gradle), then
+#   resolves every dependency of libcobj (Java 21 and Java 11) with
+#   --offline. If the cache has them all, nothing is downloaded.
+# - Otherwise it resolves them online, a few times if Maven Central refuses,
+#   and saves the cache, also in pull requests (the cache of a pull request is
+#   seen by its later runs only). Only this job saves it: the test-all jobs
+#   read it with GRADLE_BUILD_ACTION_CACHE_KEY_JOB=gradle-seed.
+# - It runs in a container as root, like the test-all jobs: GitHub restores a
+#   cache only for the same paths (/root/.gradle) and compression (zstd, or
+#   gzip without it). Neither this image nor the CI images (ci/images/) have
+#   zstd: if one gets it, the other must too.
+# - With upload-artifact, it uploads ~/.gradle/caches/modules-2 for the
+#   Docker build of docker-image.yml (GRADLE_RO_DEP_CACHE).
+#
+# It never fails because of the dependencies: it warns, and the builds that
+# need them fail instead. A fork needs nothing set up: its first run fills
+# the cache.
+
+on:
+  workflow_call:
+    inputs:
+      upload-artifact:
+        description: "Upload the dependencies as the artifact gradle-deps (for docker-image.yml)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The ID is the name of the cache (see test-all.yml)
+  gradle-seed:
+    runs-on: ubuntu-latest
+    # 3 online attempts of at most 10 minutes each, and the waits
+    timeout-minutes: 45
+    # The plain image: the job does not wait for ci-image. There is no git in
+    # it, so actions/checkout downloads the files with the REST API.
+    container:
+      image: ubuntu:24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout opensource COBOL 4J
+        uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        id: java11
+        with:
+          distribution: 'temurin'
+          java-version: '11'
+
+      - uses: actions/setup-java@v6
+        id: java21
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      # Saves the cache in every branch, not only in the default branch: a
+      # pull request that changes the dependencies then downloads them here
+      # once, and not in each test-all job. The key ends with the attempt of
+      # the run: GitHub never replaces a cache entry, so a rerun after a
+      # failed download saves a new one, which the test-all jobs then read
+      # (the newest entry of the job).
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        env:
+          GRADLE_BUILD_ACTION_CACHE_KEY_JOB_EXECUTION: ${{ github.sha }}-${{ github.run_attempt }}
+        with:
+          gradle-version: wrapper
+          cache-read-only: false
+
+      - name: Resolve the dependencies of the Gradle builds
+        env:
+          JAVA11: ${{ steps.java11.outputs.path }}
+          JAVA21: ${{ steps.java21.outputs.path }}
+        run: |
+          set -o pipefail
+          init=$PWD/ci/gradle/resolve-dependencies.gradle
+          log=$RUNNER_TEMP/resolve.log
+          # gradle JAVA_HOME PROJECT ARGS...: at most 10 minutes, so that the
+          # attempts end before the job times out
+          gradle() {
+            JAVA_HOME=$1 timeout 600 libcobj/gradlew -p "$2" -I "$init" "${@:3}" resolveAllDependencies 2>&1 | tee -a "$log"
+          }
+          resolve() {
+            : > "$log"
+            gradle "$JAVA21" libcobj "$@" &&
+              gradle "$JAVA11" libcobj "$@"
+          }
+          result() {
+            echo "Gradle dependencies: $1"
+            echo "Gradle dependencies: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          if resolve --offline; then
+            result "all in the cache (offline)"
+            exit 0
+          fi
+          echo "Not all in the cache (the failure above is expected then): resolving online"
+          # Gradle itself retries a request a few times (max.tentatives in
+          # gradle.properties); a 429 can last longer. Only a failure of the
+          # network is tried again: a broken build script fails the same way
+          # each time, and the jobs after this one wait for it.
+          attempts=3
+          for ((i = 1; i <= attempts; i++)); do
+            if resolve; then
+              result "downloaded (online, attempt $i)"
+              exit 0
+            fi
+            if ! grep -qE '429|Too Many Requests|Could not (GET|HEAD)|Could not resolve|timed out|Connection reset' "$log"; then
+              break
+            fi
+            if [ "$i" -lt "$attempts" ]; then
+              sleep $((i * 60))
+            fi
+          done
+          result "could not be resolved"
+          echo "::warning title=gradle-seed::could not resolve the dependencies of the Gradle builds; the jobs that need the missing ones download them. Rerun all the jobs of the run (not --failed) to fill the cache again."
+
+      # Without the lock files and gc.properties, which a read-only
+      # dependency cache must not have. setup-gradle sets GRADLE_USER_HOME
+      # (/root/.gradle; HOME is another directory in a container).
+      - name: Collect the dependencies for the Docker build
+        if: inputs.upload-artifact
+        continue-on-error: true
+        run: |
+          mkdir -p gradle-deps
+          cp -a "${GRADLE_USER_HOME:-/root/.gradle}/caches/modules-2" gradle-deps/
+          find gradle-deps \( -name '*.lock' -o -name gc.properties \) -delete
+          du -sh gradle-deps/modules-2
+
+      - name: Upload the dependencies for the Docker build
+        if: inputs.upload-artifact
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: gradle-deps
+          path: gradle-deps/
+          retention-days: 1
+          if-no-files-found: warn
+          # The files are jars and poms, most already compressed
+          compression-level: 1
+          # Keep "Re-run all jobs" working: artifacts are immutable per run
+          overwrite: true

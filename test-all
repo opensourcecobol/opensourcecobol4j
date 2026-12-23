@@ -1,0 +1,880 @@
+#!/bin/bash
+#
+# test-all: opensource COBOL 4JのビルドとLinux向けのテスト一式(autotest、NIST COBOL85、
+# ESQL、libcobjの単体テスト)を、1つのLinux環境で並列に実行する。
+# CIのLinuxのテストジョブ(.github/workflows/test-all.yml)もこのスクリプトを実行する。
+#
+# 使い方: ./test-all [オプション] [タスク名のパターン...]
+#
+#   -j N        同時に走らせるタスク数 (既定: nproc)
+#   -t N        autotestの各スイートに渡す -j の値 (既定: 2)
+#   -x PATTERN  パターンに一致するタスクを除外する (複数指定可)
+#   -s K/N, --shard K/N
+#               選択したタスクを所要時間の見積もりでN個に分け、K番目(1始まり)だけを
+#               実行する。ビルドとDB起動は分割せず、必要な組すべてで実行する。
+#               CIで複数のジョブに分けて流すためのもの
+#   -f, --fail-fast
+#               どれか1つのタスクが失敗した時点で、走っているタスクを止めて終了する
+#               (TEST_ALL_STRICT=1ではSKIPも失敗に数える)。止めたタスクと始めなかった
+#               タスクはsummaryで失敗に数える
+#   -l, --list  実行するタスクの一覧を表示して終了する
+#   -h, --help  このヘルプを表示する
+#
+#   パターンはbashのglob (例: 'test:sjis:*' 'nist:*:NC')。どのタスクにも一致しない
+#   パターンはエラーになる。指定したタスクが依存するビルドやDB起動は自動的に追加される。
+#   パターンを省略すると全タスクを実行する。
+#
+# 終了コード: 全タスクが成功すれば0、そうでなければ1 (オプションの誤りは2)。
+#   必要なもの(PostgreSQL、nkf、Docker)が無くて実行できなかったタスクはSKIPと表示する。
+#   SKIPは既定では失敗に数えないが、TEST_ALL_STRICT=1(CIが設定する)では失敗に数える。
+#
+# 作業ツリーの内容(未コミットの変更と、無視されていない未追跡ファイルを含む)を
+# .test-all/ 以下に複製してからビルドするので、リポジトリ自体のビルド結果
+# (local/ や in-tree の configure 結果) には触れない。実行中にソースを編集しても
+# 結果には影響しない。各タスクのログは .test-all/logs/ に出る。
+#
+# 環境変数:
+#   TEST_ALL_DIR        作業ディレクトリ (既定: <リポジトリ>/.test-all)
+#   TEST_ALL_TIMEOUT    1タスクあたりの制限時間(秒) (既定: 3600)
+#   TEST_ALL_STRICT     1にすると、SKIPになったタスクも失敗として数える
+#   TEST_ALL_PG_BIN     initdb/pg_ctlのあるディレクトリ (既定: PATHか/usr/lib/postgresql/*/bin)
+#   TEST_ALL_TEST_JAVA_HOME  テスト(test/nist/esql/unit)だけを別のJDKで動かす。
+#                       CIはテストをJava 11で動かしている
+#   TEST_ALL_TASK_DEFS  タスク定義を差し替えるファイル。define_tasksの代わりにこれを読み込む
+#                       (ci-tests/のテストで、スケジューラを本物のビルドなしに動かすためのもの)
+
+set -u
+
+SELF=$(readlink -f "$0")
+TOP=$(cd "$(dirname "$SELF")" && pwd)
+WORK=${TEST_ALL_DIR:-$TOP/.test-all}
+LOGDIR=$WORK/logs
+
+JOBS=$(nproc 2> /dev/null || echo 4)
+AT_JOBS=2
+TASK_TIMEOUT=${TEST_ALL_TIMEOUT:-3600}
+
+# CIでテストしているスイートとモジュール
+OTHER_TESTS_COMMON="command-line-options data-rep jp-compat run syntax cobj-idx
+  file-lock file-lock2"
+# UTF-8版ではmiscとi18n_utf8を実行しない (これまでのCIと同じ)
+OTHER_TESTS_SJIS="i18n_sjis misc $OTHER_TESTS_COMMON"
+OTHER_TESTS_UTF8="cobol_utf8 $OTHER_TESTS_COMMON"
+NIST_MODULES="NC SM IC SQ IX ST SG OB IF RL"
+NIST_EXTRA_MODULES="CM DB RW"
+ESQL_TESTS="esql-basic esql-sqlca esql-cobol-data esql-misc esql-sql-data"
+# 長いスイートは番号の範囲でN個のタスクに分けて並列に走らせる (スイート名:N)。
+# 一番長いタスクがジョブ全体の長さを決めるため
+SPLIT_TESTS="run:2 file-lock:2 file-lock2:3"
+
+# 必要なものが無くて実行できないことを表すタスクの終了コード
+SKIP=77
+
+# ---------------------------------------------------------------------------
+# タスク定義
+#
+# add_task 名前 "依存" コマンド...
+#   依存は空白区切りのタスク名。依存が全て成功してから実行し、どれかが成功しなければ
+#   実行せずSKIPにする。コマンドは終了コード0で成功、$SKIPでスキップ、それ以外で失敗。
+# ---------------------------------------------------------------------------
+
+TASKS=()
+declare -A TASK_DEPS TASK_CMD
+
+add_task() {
+  local name=$1 deps=$2
+  shift 2
+  TASKS+=("$name")
+  TASK_DEPS[$name]=$deps
+  TASK_CMD[$name]=$(printf '%q ' "$@")
+}
+
+# autotestのスイート1つ分のタスク。SPLIT_TESTSにあるものは test:K:NAME.1 ... .N に分ける
+add_autotest_tasks() {
+  local kind=$1 name=$2 n=1 i e
+  for e in $SPLIT_TESTS; do
+    [ "${e%%:*}" = "$name" ] && n=${e#*:}
+  done
+  if [ "$n" -le 1 ]; then
+    add_task "test:$kind:$name" "build:$kind" do_autotest "$kind" "$name"
+    return
+  fi
+  for ((i = 1; i <= n; i++)); do
+    add_task "test:$kind:$name.$i" "build:$kind" do_autotest "$kind" "$name" "$i" "$n"
+  done
+}
+
+define_tasks() {
+  local t m
+  if [ -n "${TEST_ALL_TASK_DEFS:-}" ]; then
+    # shellcheck disable=SC1090
+    . "$TEST_ALL_TASK_DEFS"
+    return
+  fi
+
+  add_task build:sjis "" do_build sjis
+  add_task build:utf8 "" do_build utf8
+  add_task pg:start "" do_pg_start
+
+  # libcobjの単体テスト (`make test-cobj-api`と同じ`gradlew test`)
+  add_task unit:libcobj "" do_unit_test
+
+  for t in $OTHER_TESTS_SJIS; do
+    add_autotest_tasks sjis "$t"
+  done
+  for t in $OTHER_TESTS_UTF8; do
+    add_autotest_tasks utf8 "$t"
+  done
+
+  # CM/DB/RWは結果の検査をしない
+  for m in $NIST_MODULES; do
+    add_task "nist:sjis:$m" build:sjis do_nist sjis "$m" check
+    add_task "nist:utf8:$m" build:utf8 do_nist utf8 "$m" check
+  done
+  for m in $NIST_EXTRA_MODULES; do
+    add_task "nist:sjis:$m" build:sjis do_nist sjis "$m" nocheck
+  done
+
+  for t in $ESQL_TESTS; do
+    add_task "esql:sjis:$t" "build:sjis pg:start" do_esql sjis "$t"
+  done
+  add_task esql:utf8:esql-utf8 "build:utf8 pg:start" do_esql utf8 esql-utf8
+  add_task esql:examples "build:sjis pg:start" do_esql_examples
+}
+
+# ---------------------------------------------------------------------------
+# タスクの中身 (子プロセスで実行される)
+# ---------------------------------------------------------------------------
+
+tree_dir() { echo "$WORK/tree-$1"; }
+
+# ビルド済みツリーのcobjとlibcobj.jarを使う環境にする (`make install`して
+# CLASSPATH=":/usr/lib/opensourcecobol4j/libcobj.jar"とするのに相当)
+use_tree() {
+  local tree
+  tree=$(tree_dir "$1")
+  export PATH="$tree/inst/bin:$PATH"
+  export CLASSPATH=":$tree/inst/lib/opensourcecobol4j/libcobj.jar"
+}
+
+# テストを動かすJDKを切り替える (TEST_ALL_TEST_JAVA_HOME)。
+# テストの期待出力に余計な行が混ざらないよう、JVMが標準エラーに
+# "Picked up ..."を出す原因になる変数を外す
+use_test_java() {
+  if [ -n "$TEST_JAVA_HOME" ]; then
+    [ -x "$TEST_JAVA_HOME/bin/java" ] || {
+      echo "no bin/java in TEST_ALL_TEST_JAVA_HOME=$TEST_JAVA_HOME"
+      return 1
+    }
+    export JAVA_HOME=$TEST_JAVA_HOME
+    export PATH="$TEST_JAVA_HOME/bin:$PATH"
+  fi
+  unset JAVA_TOOL_OPTIONS _JAVA_OPTIONS JDK_JAVA_OPTIONS
+  java -version 2>&1 | head -n 1
+}
+
+do_build() {
+  local kind=$1 tree
+  tree=$(tree_dir "$kind")
+  cd "$tree" || return 1
+  if [ "$kind" = utf8 ]; then
+    ./configure --prefix="$tree/inst" CFLAGS=-Werror --enable-utf8 || return 1
+  else
+    ./configure --prefix="$tree/inst" CFLAGS=-Werror || return 1
+  fi
+  # scanner.l/pplex.lはm4生成物だがgitに入っている。作業ツリーで最後に
+  # ビルドした文字コード版のまま残っていることがあるので、必ず作り直す
+  touch cobj/*.m4
+  make -j"$JOBS" && make install
+}
+
+do_unit_test() {
+  # Testcontainersでpostgres:15のコンテナを起動するテストがある。
+  # GitHub Actionsのコンテナジョブにはdocker CLIが無いが、ソケットは渡される
+  if ! docker info > /dev/null 2>&1 && [ ! -S /var/run/docker.sock ] && [ -z "${DOCKER_HOST:-}" ]; then
+    echo "Docker not found (the Testcontainers tests need it)"
+    return $SKIP
+  fi
+  use_test_java || return 1
+  cd "$(tree_dir unit)/libcobj" && ./gradlew test
+}
+
+# do_autotest 文字コード スイート [K N]
+#   K/Nを付けると、スイートのテストを番号で N 等分した K 番目だけを流す。
+#   同じスイートを同時に流すとtests/のNAME.dirとNAME.logを取り合うので、
+#   tests/NAME.pK/ の中で実行する(-C)。テストには ../../NAME.src/ のように
+#   tests/からの相対パスで参照するものがあるので、そこにtests/の中身への
+#   シンボリックリンクを置く
+do_autotest() {
+  local kind=$1 name=$2 k=${3:-} n=${4:-} total from to dir f
+  # cobol_utf8は期待値をnkfでShift_JISに変換して作るので、無いと大半が落ちる
+  if [ "$name" = cobol_utf8 ] && ! command -v nkf > /dev/null; then
+    echo "nkf not found"
+    return $SKIP
+  fi
+  use_tree "$kind"
+  use_test_java || return 1
+  cd "$(tree_dir "$kind")/tests" || return 1
+  if [ -z "$k" ]; then
+    echo "log directory: $PWD/$name.dir"
+    "./$name" -j"$AT_JOBS"
+    return
+  fi
+  total=$("./$name" -l | grep -cE '^ *[0-9]+: ')
+  [ "$total" -gt 0 ] || {
+    echo "no tests listed by ./$name -l"
+    return 1
+  }
+  from=$(((k - 1) * total / n + 1))
+  to=$((k * total / n))
+  if [ "$from" -gt "$to" ]; then
+    echo "no tests in part $k of $n ($total tests)"
+    return 0
+  fi
+  dir=$name.p$k
+  rm -rf "$dir"
+  mkdir "$dir" || return 1
+  for f in *; do
+    # 自分と他のスイートの結果(実行中のものもある)にはリンクしない
+    case $f in *.dir | *.log | *.p[0-9]*) continue ;; esac
+    ln -s "$PWD/$f" "$dir/$f" || return 1
+  done
+  echo "tests $from-$to of $total"
+  echo "log directory: $PWD/$dir/$name.dir"
+  "./$name" -C "$dir" -j"$AT_JOBS" "$from-$to"
+}
+
+do_nist() {
+  local kind=$1 module=$2 check=$3 result
+  use_tree "$kind"
+  use_test_java || return 1
+  cd "$(tree_dir "$kind")/tests/cobol85/$module" || return 1
+  make test || return 1
+  [ "$check" = check ] || return 0
+  result=$(tail -n 3 < report.txt | head -n 1 | awk '{print $4}')
+  echo "result: $result"
+  [ "$result" = '(100.00%)' ]
+}
+
+pg_run() {
+  if [ "$(id -u)" -eq 0 ]; then
+    runuser -u postgres -- "$@"
+  else
+    "$@"
+  fi
+}
+
+do_pg_start() {
+  local pgdir=$WORK/pg locale l
+  if [ -z "$PG_BIN" ]; then
+    echo "PostgreSQL (initdb/pg_ctl) not found"
+    return $SKIP
+  fi
+  stop_leftover_pg
+  rm -rf "$pgdir"
+  mkdir -p "$pgdir" "$PG_SOCK"
+  if [ "$(id -u)" -eq 0 ]; then
+    chown postgres "$pgdir" "$PG_SOCK" || return 1
+  fi
+  # postgres:15のイメージに近いロケールを選ぶ
+  locale=C
+  for l in en_US.utf8 C.utf8; do
+    if locale -a 2> /dev/null | grep -qix "$l"; then
+      locale=$l
+      break
+    fi
+  done
+  pg_run "$PG_BIN/initdb" -D "$pgdir/data" -U main_user --auth=trust -E UTF8 --locale="$locale" ||
+    return 1
+  # max_connections: 全スイートを同時に流すため既定の100から増やす
+  pg_run "$PG_BIN/pg_ctl" -D "$pgdir/data" -l "$pgdir/server.log" -w \
+    -o "-p $PG_PORT -k $PG_SOCK -c listen_addresses=localhost -c max_connections=300" start
+}
+
+# スイート間でテーブル名が衝突しないよう、スイートごとに別のDBを使う。
+# テストは"DB名@ホスト:ポート"をPIC X(30)に入れるので、DB名は短くする
+# (esql-cobol-data -> t_cobol_da)。
+esql_db_name() {
+  echo "t_$(echo "${1#esql-}" | tr '-' '_' | cut -c1-8)"
+}
+
+create_db() {
+  "$PG_BIN/dropdb" -h localhost -p "$PG_PORT" -U main_user --if-exists "$1" &&
+    "$PG_BIN/createdb" -h localhost -p "$PG_PORT" -U main_user "$1"
+}
+
+do_esql() {
+  local kind=$1 name=$2 db
+  db=$(esql_db_name "$name")
+  create_db "$db" || return 1
+  use_tree "$kind"
+  use_test_java || return 1
+  cd "$(tree_dir "$kind")/tests" || return 1
+  echo "log directory: $PWD/$name.dir"
+  # テスト同士が同じ名前の表を作るので、スイートの中は直列に流す。
+  # スイートごとにDBを分けているので、スイート同士は並列に走らせられる
+  TEST_ALL_DB_NAME=$db "./$name"
+}
+
+do_esql_examples() {
+  create_db t_example || return 1
+  use_tree sjis
+  use_test_java || return 1
+  cd "$(tree_dir sjis)/example/esql" || return 1
+  printf '%s\n' DB_NAME=t_example DB_HOST=localhost "DB_PORT=$PG_PORT" \
+    DB_USER=main_user DB_PASSWORD=password > db-config.sh
+  make all
+}
+
+# ---------------------------------------------------------------------------
+# 準備
+# ---------------------------------------------------------------------------
+
+find_pg_bin() {
+  local d
+  if [ -n "${TEST_ALL_PG_BIN:-}" ]; then
+    [ -x "$TEST_ALL_PG_BIN/initdb" ] && [ -x "$TEST_ALL_PG_BIN/pg_ctl" ] && echo "$TEST_ALL_PG_BIN"
+    return 0
+  fi
+  if command -v initdb > /dev/null && command -v pg_ctl > /dev/null; then
+    dirname "$(command -v initdb)"
+    return 0
+  fi
+  for d in $(printf '%s\n' /usr/lib/postgresql/*/bin /usr/pgsql-*/bin | sort -V -r); do
+    if [ -x "$d/initdb" ] && [ -x "$d/pg_ctl" ]; then
+      echo "$d"
+      return 0
+    fi
+  done
+}
+
+port_in_use() {
+  (exec 3<> "/dev/tcp/127.0.0.1/$1") 2> /dev/null
+}
+
+find_free_port() {
+  local p=$1
+  while port_in_use "$p"; do
+    p=$((p + 1))
+  done
+  echo "$p"
+}
+
+# 作業ツリーの内容を各ツリーに複製する
+#   tree-sjis / tree-utf8: それぞれのビルドとテスト
+#   tree-unit: libcobjの単体テスト (ビルドと同時にGradleを動かすため別にする)
+prepare_trees() {
+  local src=$WORK/src kind
+  rm -rf "$src" "$WORK"/tree-*
+  mkdir -p "$src"
+  (cd "$TOP" && git ls-files -z -co --exclude-standard |
+    while IFS= read -r -d '' f; do
+      # 削除済みでまだコミットしていないファイルはgit ls-filesに残るので除く
+      [ -e "$f" ] || [ -L "$f" ] && printf '%s\0' "$f"
+    done | tar --null -T - -cf -) | tar -xf - -C "$src" || return 1
+
+  # ESQLテスト用のDB接続先。DB名はタスクごとに環境変数で切り替える
+  sed -i -e 's/^DB_NAME=.*/DB_NAME=${TEST_ALL_DB_NAME:-testdb}/' \
+    -e "s/^DB_PORT=.*/DB_PORT=$PG_PORT/" \
+    -e 's/^DB_HOST=.*/DB_HOST=localhost/' \
+    -e 's/^DB_USER=.*/DB_USER=main_user/' \
+    "$src/tests/embed_db_info.sh" || return 1
+
+  for kind in sjis utf8 unit; do
+    cp -a --reflink=auto "$src" "$(tree_dir "$kind")" || return 1
+  done
+  rm -rf "$src"
+}
+
+# 前回のrunが強制終了されてPostgreSQLが残っていたら止める
+stop_leftover_pg() {
+  if [ -n "$PG_BIN" ] && [ -f "$WORK/pg/data/postmaster.pid" ]; then
+    pg_run "$PG_BIN/pg_ctl" -D "$WORK/pg/data" -m immediate stop > /dev/null 2>&1
+  fi
+}
+
+stop_pg() {
+  if [ -n "$PG_BIN" ] && [ -f "$WORK/pg/data/postmaster.pid" ]; then
+    pg_run "$PG_BIN/pg_ctl" -D "$WORK/pg/data" -m fast stop > /dev/null 2>&1
+  fi
+  [ -n "${PG_SOCK:-}" ] && rm -rf "$PG_SOCK"
+}
+
+# ---------------------------------------------------------------------------
+# スケジューラ
+# ---------------------------------------------------------------------------
+
+# STATE: pending / running / pass / fail / skip
+declare -A STATE START_TIME PID
+
+stamp() { date +%H:%M:%S; }
+log_of() { echo "$LOGDIR/$(echo "$1" | tr ':' '_').log"; }
+
+fmt_duration() {
+  if [ "$1" -ge 60 ]; then
+    printf '%dm%02ds' $(($1 / 60)) $(($1 % 60))
+  else
+    printf '%ds' "$1"
+  fi
+}
+
+# 所要時間の固定の見積もり(秒)。GitHub Actionsの4コアのrunnerで、4タスクを同時に
+# 流したときの実測(3分割のCIの2回分24ジョブで、OSと文字コードを通した平均)を
+# 丸めたもの。長いものから先に始めるのと、
+# --shardの分割に使う。どの環境でも同じ値になるので、どのジョブでも--shardの
+# 分け方が一致する
+static_duration() {
+  local name=$1 n=1 e base
+  # 分けたスイート(test:K:NAME.I)は、元の見積もりを分けた数で割る
+  if [[ $name =~ ^(test:[^:]+:.+)\.[0-9]+$ ]]; then
+    base=${BASH_REMATCH[1]}
+    for e in $SPLIT_TESTS; do
+      [ "${e%%:*}" = "${base##*:}" ] && n=${e#*:}
+    done
+    echo $(($(static_duration "$base") / n))
+    return
+  fi
+  case $name in
+  test:*:file-lock2) echo 900 ;;
+  test:*:run) echo 615 ;;
+  test:*:file-lock) echo 530 ;;
+  test:*:cobj-idx) echo 315 ;;
+  test:*:misc) echo 255 ;;
+  test:*:i18n_sjis) echo 225 ;;
+  test:*:cobol_utf8 | test:*:jp-compat) echo 210 ;;
+  test:*:command-line-options) echo 120 ;;
+  test:*:data-rep) echo 40 ;;
+  test:*) echo 30 ;;
+  nist:*:NC) echo 235 ;;
+  nist:*:SQ) echo 125 ;;
+  nist:*:IX) echo 110 ;;
+  nist:*:IF) echo 80 ;;
+  nist:*:ST) echo 75 ;;
+  nist:*:RL) echo 60 ;;
+  nist:*:IC) echo 35 ;;
+  nist:*:CM | nist:*:DB | nist:*:RW) echo 2 ;;
+  nist:*) echo 15 ;;
+  esql:*:esql-utf8) echo 40 ;;
+  esql:*:esql-misc | esql:*:esql-basic) echo 35 ;;
+  esql:*:esql-cobol-data) echo 30 ;;
+  esql:*) echo 20 ;;
+  unit:*) echo 110 ;;
+  build:*) echo 50 ;;
+  *) echo 40 ;;
+  esac
+}
+
+# 見積もりの長い順、同じ値の間はタスク名順に並べる
+by_duration() {
+  local name
+  for name in "$@"; do
+    echo "$(static_duration "$name") $name"
+  done | LC_ALL=C sort -k1,1nr -k2,2 | awk '{print $2}'
+}
+
+start_task() {
+  local name=$1
+  # timeoutは自分のプロセスグループを作るので、中断時はグループごと止められる。
+  # ロック(fd 9)はタスクに引き継がない
+  timeout --kill-after=30 "$TASK_TIMEOUT" "$SELF" __exec "$name" \
+    > "$(log_of "$name")" 2>&1 < /dev/null 9>&- &
+  PID[$name]=$!
+  START_TIME[$name]=$SECONDS
+  STATE[$name]=running
+  RUNNING=$((RUNNING + 1))
+  echo "[$(stamp)] START $name"
+}
+
+finish_task() {
+  local name=$1 rc=$2 dur log
+  dur=$(fmt_duration $((SECONDS - START_TIME[$name])))
+  log=$(log_of "$name")
+  RUNNING=$((RUNNING - 1))
+  case $rc in
+  0)
+    STATE[$name]=pass
+    echo "[$(stamp)] PASS  $name ($dur)"
+    ;;
+  "$SKIP")
+    STATE[$name]=skip
+    echo "[$(stamp)] SKIP  $name: $(tail -n 1 "$log")"
+    ;;
+  *)
+    [ "$rc" -eq 124 ] && echo "timed out after ${TASK_TIMEOUT}s" >> "$log"
+    STATE[$name]=fail
+    echo "[$(stamp)] FAIL  $name ($dur, exit $rc) log: $log"
+    ;;
+  esac
+}
+
+# 依存の状態を見て ready / wait / blocked:<成功しなかった依存> のどれかを返す
+deps_state() {
+  local d result=ready
+  for d in ${TASK_DEPS[$1]}; do
+    case ${STATE[$d]} in
+    pass) ;;
+    pending | running) result="wait" ;;
+    *)
+      echo "blocked:$d"
+      return
+      ;;
+    esac
+  done
+  echo "$result"
+}
+
+# 依存が揃ったタスクを空きの分だけ始め、依存が成功しなかったタスクをSKIPにする
+start_ready_tasks() {
+  local name ds changed=1
+  while [ $changed -eq 1 ]; do
+    changed=0
+    for name in $ORDER; do
+      [ "${STATE[$name]}" = pending ] || continue
+      ds=$(deps_state "$name")
+      case $ds in
+      blocked:*)
+        STATE[$name]=skip
+        echo "[$(stamp)] SKIP  $name: ${ds#blocked:} did not pass"
+        changed=1
+        ;;
+      ready)
+        [ "$RUNNING" -lt "$JOBS" ] && start_task "$name"
+        ;;
+      esac
+    done
+  done
+}
+
+# --fail-fast: 走っているタスクを止め、始めていないタスクはそのまま残す
+# (print_summaryで「did not run」として失敗に数える)
+stop_running_tasks() {
+  local name
+  local why="$1 ${STATE[$1]}ed"
+  [ "${STATE[$1]}" = skip ] && why="$1 was skipped (TEST_ALL_STRICT=1)"
+  echo "[$(stamp)] STOP  $why; stopping the running tasks (--fail-fast)"
+  for name in "${!STATE[@]}"; do
+    if [ "${STATE[$name]}" = running ]; then
+      # 途中で止めたログ(と autotest の .dir/)を本当の失敗と見分けられるように
+      echo "=== stopped by --fail-fast ($why)" >> "$(log_of "$name")"
+      kill -TERM -- "-${PID[$name]}" 2> /dev/null || kill -TERM "${PID[$name]}" 2> /dev/null
+      STATE[$name]=stopped
+    fi
+  done
+  wait
+}
+
+run_scheduler() {
+  local name alive failed=
+  RUNNING=0
+  while :; do
+    start_ready_tasks
+    [ "$RUNNING" -gt 0 ] || break
+    sleep 1
+    # 終わったタスクの終了コードをwaitで受け取る。jobsはこのシェルの子だけを
+    # 見るので、PIDが他のプロセスに再利用されても取り違えない
+    alive=" $(jobs -rp | tr '\n' ' ') "
+    for name in "${!STATE[@]}"; do
+      [ "${STATE[$name]}" = running ] || continue
+      case $alive in
+      *" ${PID[$name]} "*) ;;
+      *)
+        wait "${PID[$name]}"
+        finish_task "$name" $?
+        if [ "$FAIL_FAST" = 1 ] && [ -z "$failed" ] && { [ "${STATE[$name]}" = fail ] ||
+          { [ "${STATE[$name]}" = skip ] && [ "${TEST_ALL_STRICT:-0}" = 1 ]; }; }; then
+          failed=$name
+        fi
+        ;;
+      esac
+    done
+    # 同じ回に終わったタスクの結果を受け取ってから止める
+    if [ -n "$failed" ]; then
+      stop_running_tasks "$failed"
+      return
+    fi
+  done
+}
+
+on_interrupt() {
+  local name
+  echo
+  echo "interrupted; stopping running tasks"
+  for name in "${!STATE[@]}"; do
+    if [ "${STATE[$name]}" = running ]; then
+      kill -TERM -- "-${PID[$name]}" 2> /dev/null || kill -TERM "${PID[$name]}" 2> /dev/null
+    fi
+  done
+  wait
+  stop_pg
+  exit 130
+}
+
+print_summary() {
+  local name pass=0 fail=0 skip=0
+  echo
+  echo "==================== summary ===================="
+  for name in "${TASKS[@]}"; do
+    case ${STATE[$name]:-} in
+    "") ;;
+    pass) pass=$((pass + 1)) ;;
+    skip)
+      skip=$((skip + 1))
+      printf '  SKIP  %s\n' "$name"
+      ;;
+    fail)
+      fail=$((fail + 1))
+      printf '  FAIL  %-32s %s\n' "$name" "$(log_of "$name")"
+      ;;
+    stopped)
+      fail=$((fail + 1))
+      printf '  FAIL  %-32s %s\n' "$name" "stopped (--fail-fast)"
+      ;;
+    *)
+      # 走らずに残ったタスクは成功ではない
+      fail=$((fail + 1))
+      printf '  FAIL  %-32s %s\n' "$name" "did not run (${STATE[$name]})"
+      ;;
+    esac
+  done
+  echo "pass: $pass  fail: $fail  skip: $skip  (total $(fmt_duration $SECONDS))"
+  echo "logs: $LOGDIR"
+  if [ "${TEST_ALL_STRICT:-0}" = 1 ] && [ $skip -gt 0 ]; then
+    echo "TEST_ALL_STRICT=1: skipped tasks count as failures"
+    fail=$((fail + skip))
+  fi
+  # GitHub Actionsでは、失敗したタスクのログを折りたたんでジョブのログに出す
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    for name in "${TASKS[@]}"; do
+      [ "${STATE[$name]:-}" = fail ] || continue
+      echo "::group::log of $name"
+      # 行頭の::はワークフローコマンドとして解釈されるのでずらす
+      tail -n 500 "$(log_of "$name")" | sed 's/^::/ ::/'
+      echo "::endgroup::"
+      echo "::error title=test-all::$name failed"
+    done
+  fi
+  [ $fail -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# 子プロセスとして1つのタスクを実行する
+# ---------------------------------------------------------------------------
+
+if [ "${1:-}" = __exec ]; then
+  # shellcheck disable=SC1091
+  . "$WORK/env"
+  define_tasks
+  # CIのコンテナと同じくロケール未設定で動かす。
+  # 外側でatlocalを読み込んでいるとjvm-wrapperが自分自身を呼ぶので外す。
+  unset LANG LANGUAGE COB4J_REAL_JAVA COB4J_REAL_JAVAC COB4J_REAL_JAVAP COB4J_REAL_JAR
+  for v in ${!LC_@}; do unset "$v"; done
+  eval "${TASK_CMD[$2]}"
+  exit $?
+fi
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+usage() {
+  sed -n '3,/^$/p' "$SELF" | sed -e 's/^# \{0,1\}//'
+}
+
+die() {
+  echo "$*" >&2
+  exit 2
+}
+
+INCLUDE=()
+EXCLUDE=()
+LIST=0
+SHARD=
+FAIL_FAST=0
+while [ $# -gt 0 ]; do
+  case $1 in
+  -j | -t | -x | -s | --shard)
+    [ $# -ge 2 ] || die "$1 needs a value"
+    ;;&
+  -j)
+    JOBS=$2
+    shift
+    ;;
+  -t)
+    AT_JOBS=$2
+    shift
+    ;;
+  -x)
+    EXCLUDE+=("$2")
+    shift
+    ;;
+  -s | --shard)
+    SHARD=$2
+    shift
+    ;;
+  -f | --fail-fast) FAIL_FAST=1 ;;
+  -l | --list) LIST=1 ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  -*)
+    usage >&2
+    die "unknown option: $1"
+    ;;
+  *) INCLUDE+=("$1") ;;
+  esac
+  shift
+done
+
+[[ $JOBS =~ ^[1-9][0-9]*$ ]] || die "-j needs a positive number: $JOBS"
+[[ $AT_JOBS =~ ^[1-9][0-9]*$ ]] || die "-t needs a positive number: $AT_JOBS"
+if [ -n "$SHARD" ]; then
+  if ! [[ $SHARD =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+    [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    die "--shard needs K/N with 1 <= K <= N: $SHARD"
+  fi
+  SHARD_INDEX=${BASH_REMATCH[1]}
+  SHARD_COUNT=${BASH_REMATCH[2]}
+fi
+
+define_tasks
+for name in "${TASKS[@]}"; do
+  for d in ${TASK_DEPS[$name]}; do
+    [ -n "${TASK_DEPS[$d]+set}" ] || die "task $name depends on an unknown task: $d"
+  done
+done
+
+matches() {
+  local name=$1 p
+  shift
+  for p in "$@"; do
+    # shellcheck disable=SC2053
+    [[ $name == $p ]] && return 0
+  done
+  return 1
+}
+
+# パターンの書き間違いで、テストが1つも走らずに成功することのないようにする
+for p in ${INCLUDE[@]+"${INCLUDE[@]}"}; do
+  found=0
+  for name in "${TASKS[@]}"; do
+    # shellcheck disable=SC2053
+    [[ $name == $p ]] && found=1
+  done
+  [ $found -eq 1 ] || die "no task matches '$p' (see ./test-all -l)"
+done
+
+CANDIDATES=()
+for name in "${TASKS[@]}"; do
+  if [ ${#INCLUDE[@]} -eq 0 ] || matches "$name" "${INCLUDE[@]}"; then
+    if [ ${#EXCLUDE[@]} -eq 0 ] || ! matches "$name" "${EXCLUDE[@]}"; then
+      CANDIDATES+=("$name")
+    fi
+  fi
+done
+# -xで全部除外されたパターンも、指定したテストが走らないのでエラーにする
+for p in ${INCLUDE[@]+"${INCLUDE[@]}"}; do
+  matches_any=0
+  for name in ${CANDIDATES[@]+"${CANDIDATES[@]}"}; do
+    # shellcheck disable=SC2053
+    [[ $name == $p ]] && matches_any=1
+  done
+  [ $matches_any -eq 1 ] || die "every task matching '$p' is excluded by -x"
+done
+[ ${#CANDIDATES[@]} -gt 0 ] || die "no task is selected"
+
+# --shard: ビルドとDB起動以外を、見積もりの長い順に一番空いている組へ
+# 割り当てる(LPT)。どのジョブでも同じ割り当てになるよう、見積もりは固定値を使い、
+# 同じ値の間はタスク名順にする
+if [ -n "$SHARD" ]; then
+  declare -a SHARD_LOAD
+  for ((i = 1; i <= SHARD_COUNT; i++)); do
+    SHARD_LOAD[i]=0
+  done
+  SHARDED=()
+  for name in $(by_duration "${CANDIDATES[@]}"); do
+    case $name in build:* | pg:*) continue ;; esac
+    best=1
+    for ((i = 2; i <= SHARD_COUNT; i++)); do
+      [ "${SHARD_LOAD[i]}" -lt "${SHARD_LOAD[best]}" ] && best=$i
+    done
+    SHARD_LOAD[best]=$((SHARD_LOAD[best] + $(static_duration "$name")))
+    [ $best -eq "$SHARD_INDEX" ] && SHARDED+=("$name")
+  done
+  # 空の組は、分け方かタスクの選び方の誤りなので成功にしない
+  [ ${#SHARDED[@]} -gt 0 ] || die "shard $SHARD has no tasks"
+  CANDIDATES=("${SHARDED[@]}")
+fi
+
+# 選択されたタスクと、その依存を有効にする
+select_task() {
+  local d
+  [ -n "${STATE[$1]:-}" ] && return
+  STATE[$1]=pending
+  for d in ${TASK_DEPS[$1]}; do
+    select_task "$d"
+  done
+}
+for name in "${CANDIDATES[@]}"; do
+  select_task "$name"
+done
+
+if [ $LIST -eq 1 ]; then
+  for name in "${TASKS[@]}"; do
+    [ -n "${STATE[$name]:-}" ] && printf '%-32s %s\n' "$name" "${TASK_DEPS[$name]}"
+  done
+  exit 0
+fi
+
+mkdir -p "$WORK"
+exec 9> "$WORK/lock"
+flock -n 9 || {
+  echo "another test-all is running in $WORK" >&2
+  exit 1
+}
+
+PG_BIN=$(find_pg_bin)
+stop_leftover_pg
+
+if [ -n "${STATE[pg:start]:-}" ] && [ -z "$PG_BIN" ]; then
+  echo "warning: PostgreSQL (initdb/pg_ctl) not found; the esql:* tasks will be skipped." \
+    "Install the PostgreSQL server, set TEST_ALL_PG_BIN, or leave them out with -x 'esql:*'." >&2
+fi
+# esql-sqlcaのconnect-disconnectは、ホストを省いたDB名で既定のlocalhost:5432に接続し、
+# 誰も待ち受けていないことによる08001を期待している
+if [ -n "${STATE[esql:sjis:esql-sqlca]:-}" ] && port_in_use 5432; then
+  echo "warning: localhost:5432 is in use; esql-sqlca's connect-disconnect will fail" \
+    "with 28P01 instead of 08001" >&2
+fi
+
+rm -rf "$LOGDIR"
+mkdir -p "$LOGDIR"
+
+PG_PORT=$(find_free_port 55432)
+# Unix socketのパスは107バイトまでなので短い場所に置く
+PG_SOCK=$(mktemp -d /tmp/test-all-pg.XXXXXX)
+cat > "$WORK/env" << EOF
+WORK=$(printf '%q' "$WORK")
+JOBS=$JOBS
+AT_JOBS=$AT_JOBS
+PG_BIN=$(printf '%q' "$PG_BIN")
+PG_PORT=$PG_PORT
+PG_SOCK=$(printf '%q' "$PG_SOCK")
+TEST_JAVA_HOME=$(printf '%q' "${TEST_ALL_TEST_JAVA_HOME:-}")
+EOF
+
+trap on_interrupt INT TERM HUP
+trap stop_pg EXIT
+
+echo "[$(stamp)] preparing source trees in $WORK"
+prepare_trees || {
+  echo "failed to copy the source tree" >&2
+  exit 1
+}
+
+# 実行順: 見積もりの長いものから
+ORDER=$(by_duration "${!STATE[@]}")
+echo "[$(stamp)] running $(wc -w <<< "$ORDER") tasks (-j $JOBS, autotest -j $AT_JOBS)"
+
+run_scheduler
+print_summary

@@ -29,6 +29,26 @@ Pull Request提出時には、./formatを実行してリポジトリ内のコー
 1. （オプション）[gitの認証情報を設定](https://code.visualstudio.com/remote/advancedcontainers/sharing-git-credentials)します。
 
 
+## テストの実行
+
+CIはトップディレクトリの[`./test-all`](test-all)でLinux向けのテストを実行しています。手元のLinux環境でも同じテストを実行できます。
+作業ツリーの内容(未コミットの変更を含む)を`.test-all/`以下に複製し、そこでShift_JIS版とUTF-8版のコンパイラをビルドして、選択したタスクを並列に実行します。そのため作業ツリーや`local/`には影響しません。
+
+```
+./test-all -l                            # タスクの一覧
+./test-all 'test:sjis:run.*' 'nist:*:NC' # パターンに一致するタスクを実行
+./test-all -x 'esql:*' -x 'pg:*'         # ESQLのテスト以外の全タスクを実行
+./test-all -f 'test:sjis:*'              # 最初に失敗したタスクで止める
+```
+
+全タスクの実行には時間がかかるので、変更に関係するタスクを実行し、全体はCIに任せてください。オプションの一覧は`./test-all -h`を参照してください。
+ログは`.test-all/logs/`に、失敗したautotestのスイートの詳細は`.test-all/tree-{sjis,utf8}/tests/<スイート>.dir/`に出力されます([tests/README_JP.md](tests/README_JP.md)を参照)。
+ESQLのテスト(`esql:*`)にはPostgreSQLのサーバーバイナリ(`initdb`、`pg_ctl`)が、`test:utf8:cobol_utf8`には`nkf`が、`unit:libcobj`にはDockerが必要で、無い場合はスキップされます。
+
+LinuxのCIジョブは[`ci/images/`](ci/images)から作るコンテナイメージの中で動きます。パッケージを追加するときはそこの`install-deps.sh`を変更してください。詳細は[ci/images/README.md](ci/images/README.md)を参照してください。
+
+`test-all`を変更したときは、`bash ci-tests/test-all.test.sh`を実行し、変更した振る舞いのテストを追加してください。
+
 ## 静的解析の実行
 
 > [!CAUTION]

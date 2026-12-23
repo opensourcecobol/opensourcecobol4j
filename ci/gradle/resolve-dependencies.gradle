@@ -1,0 +1,27 @@
+// Init script of the gradle-seed job (.github/workflows/gradle-seed.yml):
+// adds the task resolveAllDependencies, which downloads the files of every
+// configuration that can be resolved, in every project, so that the Gradle
+// cache has all that the builds of the CI use.
+//
+//   libcobj/gradlew -p libcobj -I ci/gradle/resolve-dependencies.gradle resolveAllDependencies
+//
+// The plugins of a build are resolved when it is configured, before the task.
+allprojects {
+    tasks.register("resolveAllDependencies") {
+        notCompatibleWithConfigurationCache("resolves the configurations of the project")
+        doLast {
+            def failed = []
+            project.configurations.matching { it.canBeResolved }.each { conf ->
+                try {
+                    // Resolves the files, not only the metadata
+                    conf.incoming.artifactView { it.lenient(false) }.files.files
+                } catch (Exception e) {
+                    failed << "${project.path} ${conf.name}: ${e.message}"
+                }
+            }
+            if (failed) {
+                throw new GradleException("Could not resolve:\n" + failed.join("\n"))
+            }
+        }
+    }
+}
