@@ -323,15 +323,21 @@ public abstract class AbstractCobolField {
         if (n == 0) {
             return 0;
         }
+        return this.addLongByDecimal(n);
+    }
+
+    /**
+     * 保持する数値データに指定された値を10進数演算で加算する.
+     *
+     * <p>スケールはCobolDecimalの加算で揃えるので,負のスケール(PICTUREのP)を持つ項目にも使える.
+     *
+     * @param n thisの保持する数値データに加算する数値
+     * @return 基本的に0が返される
+     * @throws CobolStopRunException 実行を停止する状況が発生した場合にスローされる
+     */
+    private int addLongByDecimal(long n) throws CobolStopRunException {
         CobolDecimal d1 = this.getDecimal();
-        CobolDecimal d2 = new CobolDecimal(n);
-        d2.setScale(0);
-        if (d1.getScale() != 0) {
-            BigDecimal cobMexp = BigDecimal.TEN.pow(d1.getScale());
-            d2.setValue(d2.getValue().multiply(cobMexp));
-            d2.setScale(d1.getScale());
-        }
-        d1.setValue(d1.getValue().add(d2.getValue()));
+        d1.add(new CobolDecimal(n));
         return d1.getField(this, 0);
     }
 
@@ -351,7 +357,14 @@ public abstract class AbstractCobolField {
      * @throws CobolStopRunException 実行を停止する状況が発生した場合にスローされる
      */
     public int subInt(int n) throws CobolStopRunException {
-        return n == 0 ? 0 : this.addInt(-n);
+        if (n == 0) {
+            return 0;
+        }
+        if (n == Integer.MIN_VALUE) {
+            // -nがintに収まらないため,10進数演算で減算する
+            return this.addLongByDecimal(-(long) n);
+        }
+        return this.addInt(-n);
     }
 
     /**

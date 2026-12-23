@@ -700,6 +700,11 @@ public class CobolNumericPackedField extends AbstractCobolField {
                 p--;
             }
         }
+        if (subtr != 0 && val != 0) {
+            // 減算する値の桁数がフィールドの桁数を超え,引き切れなかった上位桁が残っている.
+            // 結果は必ず負になるので,最上位桁から借りが出た場合と同様に補数を取って符号を反転する
+            carry = 1;
+        }
 
         if (sign != 0) {
             p = this.getSize() - 1;
@@ -709,6 +714,8 @@ public class CobolNumericPackedField extends AbstractCobolField {
             } else if (subtr != 0 && carry != 0) {
                 complementPacked();
                 sign = -sign;
+                // complementPackedが最下位桁(最終バイトの上位4ビット)を書き換えるため読み直す
+                x = data.getByte(p);
                 if (sign < 0) {
                     data.setByte(p, (byte) ((x & 0xF0) | 0x0D));
                 } else {
