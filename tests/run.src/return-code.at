@@ -86,6 +86,73 @@ AT_CHECK([java prog], [0], [+000000000+000000001+000000001+000000000])
 
 AT_CLEANUP
 
+AT_SETUP([RETURN-CODE without STOP RUN])
+
+AT_DATA([prog1.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog1.
+       PROCEDURE        DIVISION.
+           MOVE 4 TO RETURN-CODE.
+           GOBACK.
+])
+
+AT_DATA([prog2.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog2.
+       PROCEDURE        DIVISION.
+           MOVE 4 TO RETURN-CODE.
+           EXIT PROGRAM.
+])
+
+AT_DATA([prog3.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog3.
+       PROCEDURE        DIVISION.
+           MOVE 4 TO RETURN-CODE.
+])
+
+AT_DATA([mod.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      mod.
+       PROCEDURE        DIVISION.
+           MOVE 8 TO RETURN-CODE.
+           GOBACK.
+])
+
+AT_DATA([prog4.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog4.
+       PROCEDURE        DIVISION.
+           CALL "mod"
+           END-CALL.
+           DISPLAY "END" NO ADVANCING
+           END-DISPLAY.
+           GOBACK.
+])
+
+AT_DATA([prog5.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog5.
+       PROCEDURE        DIVISION.
+           GOBACK.
+])
+
+AT_CHECK([${COMPILE} prog1.cob])
+AT_CHECK([java prog1], [4])
+AT_CHECK([${COMPILE} prog2.cob])
+AT_CHECK([java prog2], [4])
+AT_CHECK([${COMPILE} prog3.cob])
+AT_CHECK([java prog3], [4])
+AT_CHECK([${COMPILE_MODULE} mod.cob])
+AT_CHECK([${COMPILE} prog4.cob])
+AT_CHECK([java prog4], [8], [END])
+AT_CHECK([${COMPILE} prog5.cob])
+AT_CHECK([java prog5], [0])
+AT_CHECK([${COMPILE_JP_COMPAT} -fserial-variable prog1.cob])
+AT_CHECK([java prog1], [4])
+
+AT_CLEANUP
+
 AT_SETUP([RETURN-CODE nested])
 AT_CHECK([${SKIP_TEST}])
 
