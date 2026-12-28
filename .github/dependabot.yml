@@ -8,3 +8,7 @@ updates:
     directory: "/libcobj"
     schedule:
       interval: "daily"
+    groups:
+      testcontainers:
+        patterns:
+          - "org.testcontainers:*"
