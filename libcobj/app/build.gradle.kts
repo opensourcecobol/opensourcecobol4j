@@ -40,7 +40,7 @@ dependencies {
     testImplementation("org.testcontainers:testcontainers:2.0.5")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter:2.0.5")
     testImplementation("org.testcontainers:testcontainers-postgresql:2.0.5")
-    implementation("org.json:json:20260814")
+    implementation("org.json:json:20261213")
     spotbugs("com.github.spotbugs:spotbugs:4.10.5")
 
     implementation("org.slf4j:slf4j-api:2.0.20")
