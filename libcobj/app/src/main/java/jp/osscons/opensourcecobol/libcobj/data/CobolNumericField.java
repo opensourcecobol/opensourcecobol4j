@@ -355,16 +355,21 @@ public class CobolNumericField extends AbstractCobolField {
         int sign = 1;
         long val = field.getLongValue();
 
-        if (this.getAttribute().isFlagHaveSign() && val < 0) {
-            sign = -1;
-            val = -val;
+        if (field.getAttribute().isFlagHaveSign()) {
+            if (val < 0) {
+                sign = -1;
+                val = -val;
+            }
+        } else if (field.getSize() < 8) {
+            // getLongValue() sign-extends the value, even if the item is unsigned
+            val &= (1L << (8 * field.getSize())) - 1;
         }
 
         int i = 20;
         byte[] buff = new byte[64];
-        while (val > 0) {
-            buff[--i] = (byte) (val % 10 + 0x30);
-            val /= 10;
+        while (val != 0) {
+            buff[--i] = (byte) (Long.remainderUnsigned(val, 10) + 0x30);
+            val = Long.divideUnsigned(val, 10);
         }
 
         this.storeCommonRegion(
