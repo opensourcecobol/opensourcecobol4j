@@ -88,3 +88,53 @@ AT_CHECK([${COBJ} prog.cbl])
 AT_CHECK([java prog])
 
 AT_CLEANUP
+
+AT_SETUP([compare minus zero and zero])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       DATA             DIVISION.
+       WORKING-STORAGE  SECTION.
+       01  SMALL-N      PIC S9(5)V9(4) VALUE -0.0040.
+       01  MINUS-ZERO   PIC S9(10)V99.
+       01  MINUS-ZERO-L PIC S9(10)V99 SIGN LEADING SEPARATE.
+       01  S-ZERO       PIC S9(9)V99 VALUE 0.
+       01  U-ZERO       PIC 9(9)V99 VALUE 0.
+       01  MINUS-ONE    PIC S9(9)V99 VALUE -1.
+       01  PLUS-ONE     PIC S9(10)V99 VALUE 1.
+       PROCEDURE        DIVISION.
+           MOVE SMALL-N TO MINUS-ZERO MINUS-ZERO-L.
+
+           IF MINUS-ZERO NOT = S-ZERO
+               DISPLAY "NG (MINUS-ZERO NOT = S-ZERO)"
+           END-IF.
+           IF MINUS-ZERO < S-ZERO
+               DISPLAY "NG (MINUS-ZERO < S-ZERO)"
+           END-IF.
+           IF S-ZERO > MINUS-ZERO
+               DISPLAY "NG (S-ZERO > MINUS-ZERO)"
+           END-IF.
+           IF MINUS-ZERO NOT = U-ZERO
+               DISPLAY "NG (MINUS-ZERO NOT = U-ZERO)"
+           END-IF.
+           IF MINUS-ZERO-L NOT = S-ZERO
+               DISPLAY "NG (MINUS-ZERO-L NOT = S-ZERO)"
+           END-IF.
+           IF MINUS-ZERO NOT = 0.00
+               DISPLAY "NG (MINUS-ZERO NOT = 0.00)"
+           END-IF.
+
+           IF MINUS-ONE NOT < MINUS-ZERO
+               DISPLAY "NG (MINUS-ONE NOT < MINUS-ZERO)"
+           END-IF.
+           IF MINUS-ONE NOT < PLUS-ONE
+               DISPLAY "NG (MINUS-ONE NOT < PLUS-ONE)"
+           END-IF.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} prog.cbl])
+AT_CHECK([java prog])
+
+AT_CLEANUP
