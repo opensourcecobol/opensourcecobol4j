@@ -240,9 +240,6 @@
 /* Compile with an external SEQ/RAN handler */
 #undef WITH_SEQRA_EXTFH
 
-/* Define variable sequential file format */
-#undef WITH_VARSEQ
-
 /* Define WORDS_BIGENDIAN to 1 if your processor stores words with the most
    significant byte first (like Motorola and SPARC, unlike Intel). */
 #if defined AC_APPLE_UNIVERSAL_BUILD

@@ -369,6 +369,21 @@ public class CobolFile {
     /** TODO: 準備中 */
     protected static String cob_ls_fixed = null;
 
+    /** {@link #cob_varseq_format}の値: 2バイトのビッグエンディアンのレコード長とNUL文字2つ。 */
+    static final int VARSEQ_FORMAT_BE16_NUL = 0;
+
+    /** {@link #cob_varseq_format}の値: 4バイトのビッグエンディアンのレコード長（デフォルト）。 */
+    static final int VARSEQ_FORMAT_BE32 = 1;
+
+    /** {@link #cob_varseq_format}の値: 実行環境のバイトオーダーの4バイトのレコード長。 */
+    static final int VARSEQ_FORMAT_NATIVE32 = 2;
+
+    /** {@link #cob_varseq_format}の値: 2バイトのビッグエンディアンのレコード長。 */
+    static final int VARSEQ_FORMAT_BE16 = 3;
+
+    /** 環境変数{@code COB_VARSEQ_FORMAT}による設定。可変長レコードの順編成ファイルで、各レコードの前に置くレコード長の形式を表す。 */
+    static int cob_varseq_format = VARSEQ_FORMAT_BE32;
+
     /** TODO: 準備中 */
     protected static byte[] file_open_env = new byte[1024];
 
@@ -1885,10 +1900,36 @@ public class CobolFile {
 
         cob_ls_nulls = CobolUtil.getEnv("COB_LS_NULLS");
         cob_ls_fixed = CobolUtil.getEnv("COB_LS_FIXED");
+        cob_varseq_format = varseqFormatFromEnv();
 
         file_open_env = new byte[COB_SMALL_BUFF];
         // file_open_name = new byte[COB_SMALL_BUFF];
         file_open_buff = new byte[COB_SMALL_BUFF];
+    }
+
+    /**
+     * 環境変数{@code COB_VARSEQ_FORMAT}を読み取る。{@code 0}から{@code 3}の整数でなければ、警告を出力してデフォルト値を使う。
+     *
+     * @return レコード長の形式（{@code VARSEQ_FORMAT_*}）
+     */
+    private static int varseqFormatFromEnv() {
+        String s = CobolUtil.getEnv("COB_VARSEQ_FORMAT");
+        if (s == null) {
+            return VARSEQ_FORMAT_BE32;
+        }
+        switch (s.trim()) {
+            case "0":
+                return VARSEQ_FORMAT_BE16_NUL;
+            case "1":
+                return VARSEQ_FORMAT_BE32;
+            case "2":
+                return VARSEQ_FORMAT_NATIVE32;
+            case "3":
+                return VARSEQ_FORMAT_BE16;
+            default:
+                System.err.println("Warning: COB_VARSEQ_FORMAT format invalid, ignored.");
+                return VARSEQ_FORMAT_BE32;
+        }
     }
 
     /** TODO: 準備中 */

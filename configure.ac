@@ -59,7 +59,6 @@ AH_TEMPLATE([COB_PIC_FLAGS], [Compile/link option for PIC code])
 AH_TEMPLATE([COB_SHARED_OPT], [Compile/link option for shared code])
 AH_TEMPLATE([COB_STRIP_CMD], [Strip command])
 AH_TEMPLATE([USE_LIBDL], [Use system dynamic loader])
-AH_TEMPLATE([WITH_VARSEQ], [Define variable sequential file format])
 # AH_TEMPLATE([DLLHIDDEN], [Has visibility attribute])
 AH_TEMPLATE([HAVE_PSIGN_OPT], [Has -Wno-pointer-sign])
 AH_TEMPLATE([HAVE_ATTRIBUTE_ALIGNED], [Has __attribute__((aligned))])
@@ -129,20 +128,6 @@ AC_ARG_ENABLE(utf8,
 	COB_M4_FLAGS=-DM4.I18N_UTF8
    fi])
 AM_CONDITIONAL(I18N_UTF8, test x$COB_M4_FLAGS = x-DM4.I18N_UTF8)
-
-WITH_VARSEQ=0
-AC_ARG_WITH(varseq, [  --with-varseq           (OpenCOBOL) define variable sequential format (default 0)],
-[case $with_varseq in  
-    yes)	AC_MSG_ERROR(["You must give --with-varseq an argument."])
-		;;
-    no)		AC_MSG_ERROR(["--without-varseq not supported."])
-		;;
-    [[0-3]])	WITH_VARSEQ=$with_varseq
-		;;
-    *)		AC_MSG_ERROR(["Invalid --with-varseq argument"])
-		;;
-esac])
-AC_DEFINE_UNQUOTED(WITH_VARSEQ, $WITH_VARSEQ)
 
 # Checks for programs.
 # Stop the stupid tests for C++ and Fortran
