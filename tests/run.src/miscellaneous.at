@@ -395,6 +395,47 @@ AT_CHECK([java prog], [0], [0])
 
 AT_CLEANUP
 
+AT_SETUP([Compare with a literal that contains X'00'])
+
+AT_DATA([prog.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       DATA             DIVISION.
+       WORKING-STORAGE  SECTION.
+       01 X             PIC X(4) VALUE LOW-VALUES.
+         88 X-IS-NULL   VALUE X"00000000".
+       01 Y             PIC X(4) VALUE X"41004243".
+       PROCEDURE        DIVISION.
+           IF X = X"00000000"
+             DISPLAY "OK 1"
+           END-IF.
+           IF X-IS-NULL
+             DISPLAY "OK 2"
+           END-IF.
+           IF Y = X"41004243"
+             DISPLAY "OK 3"
+           END-IF.
+           IF Y NOT = X"41004244"
+             DISPLAY "OK 4"
+           END-IF.
+           IF X"41004243" = Y
+             DISPLAY "OK 5"
+           END-IF.
+           STOP RUN.
+])
+
+AT_CHECK([${COMPILE_DEFAULT} prog.cob])
+AT_CHECK([java prog], [0],
+[OK 1
+OK 2
+OK 3
+OK 4
+OK 5
+])
+
+AT_CLEANUP
+
+
 AT_SETUP([MOVE X'00'])
 
 AT_DATA([dump.java], [

@@ -2511,13 +2511,15 @@ cb_tree cb_build_cond(cb_tree x) {
           size1 = cb_field_size(p->x);
           cb_tree xx;
           if (CB_LITERAL_P(p->x)) {
-            xx = cb_build_string0(CB_LITERAL(p->x)->data);
+            xx =
+                cb_build_string(CB_LITERAL(p->x)->data, CB_LITERAL(p->x)->size);
           } else {
             xx = cb_build_cast_address(p->x);
           }
           cb_tree yy;
           if (CB_LITERAL_P(p->y)) {
-            yy = cb_build_string0(CB_LITERAL(p->y)->data);
+            yy =
+                cb_build_string(CB_LITERAL(p->y)->data, CB_LITERAL(p->y)->size);
           } else {
             yy = cb_build_cast_address(p->y);
           }
@@ -2551,13 +2553,15 @@ cb_tree cb_build_cond(cb_tree x) {
         } else if (size1 != 0 && size1 == size2) {
           cb_tree xx;
           if (CB_LITERAL_P(p->x)) {
-            xx = cb_build_string0(CB_LITERAL(p->x)->data);
+            xx =
+                cb_build_string(CB_LITERAL(p->x)->data, CB_LITERAL(p->x)->size);
           } else {
             xx = cb_build_cast_address(p->x);
           }
           cb_tree yy;
           if (CB_LITERAL_P(p->y)) {
-            yy = cb_build_string0(CB_LITERAL(p->y)->data);
+            yy =
+                cb_build_string(CB_LITERAL(p->y)->data, CB_LITERAL(p->y)->size);
           } else {
             yy = cb_build_cast_address(p->y);
           }
