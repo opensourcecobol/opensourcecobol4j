@@ -255,7 +255,7 @@ public class CobolNumericEditedField extends AbstractCobolField {
                         } else if (dstp == dst.getDataStorage().getIndex() || suppressZero) {
                             dstBytes[dstp] = pad;
                             signSymbol = (byte) (neg ? '-' : (c == '+') ? '+' : ' ');
-                            if (currSymbol != 0) {
+                            if (currSymbol == 0) {
                                 ++signFirst;
                             }
                         } else {

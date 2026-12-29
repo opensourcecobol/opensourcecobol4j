@@ -2404,6 +2404,47 @@ AT_CHECK([java prog], [1], [],
 AT_CLEANUP
 
 
+AT_SETUP([MOVE to numeric-edited with sign and currency symbol])
+
+AT_DATA([prog.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       DATA             DIVISION.
+       WORKING-STORAGE  SECTION.
+       01 AMOUNT        PIC S9(5)V99.
+       01 E1            PIC +$99,999.99.
+       01 E2            PIC -$99,999.99.
+       01 E3            PIC +$$$,$$9.99.
+       01 E4            PIC -$$$,$$9.99.
+       PROCEDURE        DIVISION.
+           MOVE 5 TO AMOUNT.
+           PERFORM MOVE-AND-DISPLAY.
+           MOVE -1234.56 TO AMOUNT.
+           PERFORM MOVE-AND-DISPLAY.
+           STOP RUN.
+       MOVE-AND-DISPLAY.
+           MOVE AMOUNT TO E1 E2 E3 E4.
+           DISPLAY "(" E1 ")".
+           DISPLAY "(" E2 ")".
+           DISPLAY "(" E3 ")".
+           DISPLAY "(" E4 ")".
+])
+
+AT_CHECK([${COMPILE} prog.cob])
+AT_CHECK([java prog], [0],
+[(+$00,005.00)
+( $00,005.00)
+(     +$5.00)
+(      $5.00)
+(-$01,234.56)
+(-$01,234.56)
+( -$1,234.56)
+( -$1,234.56)
+])
+
+AT_CLEANUP
+
+
 AT_SETUP([COMPUTE include string])
 
 AT_DATA([prog.cob], [
