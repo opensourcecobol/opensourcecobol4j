@@ -1835,6 +1835,7 @@ public class CobolFile {
         for (CobolFile f : file_cache) {
             if (f.open_mode != COB_OPEN_CLOSED && f.open_mode != COB_OPEN_LOCKED) {
                 String filename = f.assign.fieldToString();
+                f.close(COB_CLOSE_NORMAL, null);
                 System.err.print(
                         String.format(
                                 "WARNING - Implicit CLOSE of %s (\"%s\") %c",

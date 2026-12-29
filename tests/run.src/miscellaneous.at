@@ -1691,6 +1691,106 @@ C
 AT_CLEANUP
 
 
+AT_SETUP([Implicit CLOSE of SEQUENTIAL files])
+
+AT_DATA([prog.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       ENVIRONMENT      DIVISION.
+       INPUT-OUTPUT     SECTION.
+       FILE-CONTROL.
+       SELECT SEQ-FILE  ASSIGN       "./SEQ-FILE"
+                        ORGANIZATION IS SEQUENTIAL.
+       SELECT LINE-FILE ASSIGN       "./LINE-FILE"
+                        ORGANIZATION IS LINE SEQUENTIAL.
+       DATA             DIVISION.
+       FILE             SECTION.
+       FD SEQ-FILE.
+       01 SEQ-REC       PIC 9(5).
+       FD LINE-FILE.
+       01 LINE-REC      PIC 9(5).
+       WORKING-STORAGE  SECTION.
+       01 N             PIC 9(5) VALUE 0.
+       PROCEDURE        DIVISION.
+           OPEN OUTPUT SEQ-FILE LINE-FILE.
+           PERFORM 3 TIMES
+             ADD 1 TO N
+             WRITE SEQ-REC FROM N
+             WRITE LINE-REC FROM N
+           END-PERFORM.
+           STOP RUN.
+])
+
+AT_CHECK([sed -e 's/STOP RUN/GOBACK/' -e 's/prog/prog2/' prog.cob > prog2.cob])
+
+AT_CHECK([${COMPILE} prog.cob])
+AT_CHECK([java prog], [0], [], [ignore])
+AT_CHECK([cat SEQ-FILE], [0], [000010000200003])
+AT_CHECK([cat LINE-FILE], [0],
+[00001
+00002
+00003
+])
+
+AT_CHECK([rm SEQ-FILE LINE-FILE])
+AT_CHECK([${COMPILE} prog2.cob])
+AT_CHECK([java prog2], [0], [], [ignore])
+AT_CHECK([cat SEQ-FILE], [0], [000010000200003])
+AT_CHECK([cat LINE-FILE], [0],
+[00001
+00002
+00003
+])
+
+AT_CLEANUP
+
+
+AT_SETUP([Implicit CLOSE of an INDEXED file])
+
+AT_DATA([prog.cob], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       ENVIRONMENT      DIVISION.
+       INPUT-OUTPUT     SECTION.
+       FILE-CONTROL.
+       SELECT TEST-FILE ASSIGN       "./TEST-FILE"
+                        ORGANIZATION IS INDEXED
+                        ACCESS MODE  IS RANDOM
+                        RECORD KEY   IS TEST-KEY
+                        FILE STATUS  IS TEST-STATUS.
+       DATA             DIVISION.
+       FILE             SECTION.
+       FD TEST-FILE.
+       01 TEST-REC.
+         03 TEST-KEY    PIC 9.
+         03 TEST-DATA   PIC X.
+       WORKING-STORAGE  SECTION.
+       01 TEST-STATUS   PIC XX.
+       PROCEDURE        DIVISION.
+           OPEN OUTPUT TEST-FILE.
+           DISPLAY TEST-STATUS.
+           MOVE "1A" TO TEST-REC.
+           WRITE TEST-REC.
+           DISPLAY TEST-STATUS.
+           STOP RUN.
+])
+
+AT_CHECK([${COMPILE} prog.cob])
+AT_CHECK([java prog], [0],
+[00
+00
+],
+[ignore])
+AT_CHECK([java prog], [0],
+[00
+00
+],
+[ignore])
+
+AT_CLEANUP
+
+
+
 AT_SETUP([SORT: table sort])
 
 AT_DATA([prog.cob], [
