@@ -1559,3 +1559,57 @@ AT_DATA([prog.cbl], [
 AT_CHECK([${COMPILE} prog.cbl])
 
 AT_CLEANUP
+
+AT_SETUP([COMP: MOVE to DISPLAY])
+AT_DATA([prog.cbl], [
+       IDENTIFICATION   DIVISION.
+       PROGRAM-ID.      prog.
+       DATA             DIVISION.
+       WORKING-STORAGE  SECTION.
+       01  S-COMP       PIC S9(4)V99 COMP VALUE -1234.56.
+       01  S-COMP5      PIC S9(4) COMP-5 VALUE -1234.
+       01  U-COMP5      PIC 9(4) COMP-5.
+       01  HIGH-2       PIC X(2) VALUE HIGH-VALUES.
+       01  U-COMP5-2    REDEFINES HIGH-2 PIC 9(4) COMP-5.
+       01  HIGH-4       PIC X(4) VALUE HIGH-VALUES.
+       01  U-COMP5-4    REDEFINES HIGH-4 PIC 9(9) COMP-5.
+       01  HIGH-8       PIC X(8) VALUE HIGH-VALUES.
+       01  U-COMP5-8    REDEFINES HIGH-8 PIC 9(18) COMP-5.
+       01  U-DISP       PIC 9(4)V99.
+       01  S-DISP       PIC S9(4)V99 SIGN LEADING SEPARATE.
+       01  U-DISP-18    PIC 9(18).
+       PROCEDURE        DIVISION.
+           MOVE S-COMP TO U-DISP.
+           DISPLAY U-DISP.
+           MOVE S-COMP TO S-DISP.
+           DISPLAY S-DISP.
+           MOVE S-COMP5 TO U-DISP.
+           DISPLAY U-DISP.
+           MOVE S-COMP5 TO S-DISP.
+           DISPLAY S-DISP.
+      * Unsigned items whose highest bit is set
+           MOVE 40000 TO U-COMP5.
+           MOVE U-COMP5 TO U-DISP-18.
+           DISPLAY U-DISP-18.
+           MOVE U-COMP5-2 TO U-DISP-18.
+           DISPLAY U-DISP-18.
+           MOVE U-COMP5-4 TO U-DISP-18.
+           DISPLAY U-DISP-18.
+           MOVE U-COMP5-8 TO U-DISP-18.
+           DISPLAY U-DISP-18.
+           STOP RUN.
+])
+
+AT_CHECK([${COMPILE} prog.cbl])
+AT_CHECK([java prog], [0],
+[1234.56
+-1234.56
+1234.00
+-1234.00
+000000000000040000
+000000000000065535
+000000004294967295
+446744073709551615
+])
+
+AT_CLEANUP
