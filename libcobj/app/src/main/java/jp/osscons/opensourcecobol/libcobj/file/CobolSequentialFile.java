@@ -20,11 +20,19 @@ package jp.osscons.opensourcecobol.libcobj.file;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import jp.osscons.opensourcecobol.libcobj.data.AbstractCobolField;
 import jp.osscons.opensourcecobol.libcobj.exceptions.CobolStopRunException;
 
-/** TODO: 準備中 */
+/**
+ * 順編成のファイル（{@code ORGANIZATION SEQUENTIAL}）を扱う{@link CobolFile}の具象実装。
+ *
+ * <p>レコード領域をそのままファイルに書き込む。最小レコード長と最大レコード長が異なる場合は、各レコードの前にレコード長を書き込む。その形式は環境変数{@code COB_VARSEQ_FORMAT}で選び、デフォルトは4バイトのビッグエンディアンの整数である。
+ */
 public class CobolSequentialFile extends CobolFile {
+
+    /** 2バイトのレコード長で表せる最大のレコード長 */
+    private static final int MAX_BE16_RECORD_SIZE = 0xFFFF;
 
     /**
      * TODO: 準備中
@@ -109,6 +117,45 @@ public class CobolSequentialFile extends CobolFile {
                 fileVersion);
     }
 
+    /** レコード長を2バイトで格納する形式かを返す。 */
+    private static boolean isBe16Header() {
+        return cob_varseq_format == VARSEQ_FORMAT_BE16_NUL
+                || cob_varseq_format == VARSEQ_FORMAT_BE16;
+    }
+
+    /** 各レコードの前に置くレコード長の領域のバイト数を返す。 */
+    private static int headerSize() {
+        return cob_varseq_format == VARSEQ_FORMAT_BE16 ? 2 : 4;
+    }
+
+    /** 4バイトのレコード長のバイトオーダーを返す。 */
+    private static ByteOrder headerByteOrder() {
+        return cob_varseq_format == VARSEQ_FORMAT_NATIVE32
+                ? ByteOrder.nativeOrder()
+                : ByteOrder.BIG_ENDIAN;
+    }
+
+    /** 設定された形式のレコード長の領域から、レコード長を取り出す。 */
+    private static int decodeRecordSize(byte[] header) {
+        ByteBuffer buffer = ByteBuffer.wrap(header);
+        if (isBe16Header()) {
+            return Short.toUnsignedInt(buffer.getShort());
+        }
+        return buffer.order(headerByteOrder()).getInt();
+    }
+
+    /** レコード長を、設定された形式のレコード長の領域に変換する。 */
+    private static byte[] encodeRecordSize(int size) {
+        byte[] header = new byte[headerSize()];
+        ByteBuffer buffer = ByteBuffer.wrap(header);
+        if (isBe16Header()) {
+            buffer.putShort((short) size);
+        } else {
+            buffer.order(headerByteOrder()).putInt(size);
+        }
+        return header;
+    }
+
     @Override
     public int start_(int cond, AbstractCobolField key) {
         System.out.println("Seq.start");
@@ -123,18 +170,18 @@ public class CobolSequentialFile extends CobolFile {
 
     @Override
     public int readNext(int readOpts) {
-        byte[] sbuff = new byte[4];
         this.file.seekInit();
 
         if (this.record_min != this.record_max) {
-            if (this.file.read(sbuff, 4) != 1) {
+            byte[] header = new byte[headerSize()];
+            if (this.file.read(header, header.length) != 1) {
                 if (this.file.isAtEnd()) {
                     return COB_STATUS_10_END_OF_FILE;
                 } else {
                     return COB_STATUS_30_PERMANENT_ERROR;
                 }
             }
-            int size = ByteBuffer.wrap(sbuff).getInt();
+            int size = decodeRecordSize(header);
             size = Math.max(size, this.record_min);
             size = Math.min(size, this.record_max);
             this.record.setSize(size);
@@ -158,7 +205,12 @@ public class CobolSequentialFile extends CobolFile {
     @Override
     public int write_(int opt) throws CobolStopRunException {
         int ret;
-        byte[] sbuff = new byte[4];
+        boolean isVariable = this.record_min != this.record_max;
+
+        // 2バイトに収まらないレコード長を切り捨てて書くと、以降のレコードが読めなくなる
+        if (isVariable && isBe16Header() && this.record.getSize() > MAX_BE16_RECORD_SIZE) {
+            return COB_STATUS_44_RECORD_OVERFLOW;
+        }
 
         this.file.seekInit();
 
@@ -170,9 +222,9 @@ public class CobolSequentialFile extends CobolFile {
             }
         }
 
-        if (this.record_min != this.record_max) {
-            ByteBuffer.wrap(sbuff).putInt(this.record.getSize());
-            if (!this.file.write(sbuff, 4)) {
+        if (isVariable) {
+            byte[] header = encodeRecordSize(this.record.getSize());
+            if (!this.file.write(header, header.length)) {
                 return COB_STATUS_30_PERMANENT_ERROR;
             }
         }

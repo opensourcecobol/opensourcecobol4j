@@ -811,7 +811,6 @@ with_seqra_extfh
 enable_debug
 enable_param_check
 enable_utf8
-with_varseq
 enable_shared
 enable_static
 with_pic
@@ -1491,7 +1490,6 @@ Optional Packages:
   --without-PACKAGE       do not use PACKAGE (same as --with-PACKAGE=no)
   --with-cc=<cc>          (OpenCOBOL) specify the C compiler used by cobc
   --with-seqra-extfh      (OpenCOBOL) Use external SEQ/RAN file handler
-  --with-varseq           (OpenCOBOL) define variable sequential format (default 0)
   --with-pic[=PKGS]       try to use only PIC/non-PIC objects [default=use
                           both]
   --with-aix-soname=aix|svr4|both
@@ -3165,7 +3163,6 @@ fi
 
 
 
-
 # AH_TEMPLATE([DLLHIDDEN], [Has visibility attribute])
 
 
@@ -4370,27 +4367,6 @@ else
   I18N_UTF8_TRUE='#'
   I18N_UTF8_FALSE=
 fi
-
-
-WITH_VARSEQ=0
-
-# Check whether --with-varseq was given.
-if test "${with_varseq+set}" = set; then :
-  withval=$with_varseq; case $with_varseq in
-    yes)	as_fn_error $? "\"You must give --with-varseq an argument.\"" "$LINENO" 5
-		;;
-    no)		as_fn_error $? "\"--without-varseq not supported.\"" "$LINENO" 5
-		;;
-    [0-3])	WITH_VARSEQ=$with_varseq
-		;;
-    *)		as_fn_error $? "\"Invalid --with-varseq argument\"" "$LINENO" 5
-		;;
-esac
-fi
-
-cat >>confdefs.h <<_ACEOF
-#define WITH_VARSEQ $WITH_VARSEQ
-_ACEOF
 
 
 # Checks for programs.

@@ -359,9 +359,6 @@
 /* Compile with an external SEQ/RAN handler */
 /* #undef WITH_SEQRA_EXTFH */
 
-/* Define variable sequential file format */
-#define WITH_VARSEQ 0
-
 /* Use VBISAM as ISAM handler */
 /* #undef WITH_VBISAM */
 
