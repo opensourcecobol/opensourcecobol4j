@@ -46,7 +46,7 @@ AT_DATA([vread.cbl], [
            PERFORM 2 TIMES
              MOVE ALL "." TO R
              READ F
-             DISPLAY ST " " L " " R(1:L)
+             DISPLAY ST " " L " " R
            END-PERFORM.
            READ F.
            DISPLAY ST.
@@ -54,8 +54,8 @@ AT_DATA([vread.cbl], [
            STOP RUN.
 ])
 
-AT_DATA([expected.txt], [00 0012 00000000001Y
-00 0039 ABABABABABABABABABABABABABABABABABABABA
+AT_DATA([expected.txt], [00 0012 00000000001Y....................................................................
+00 0039 ABABABABABABABABABABABABABABABABABABABA.........................................
 10
 ])
 
