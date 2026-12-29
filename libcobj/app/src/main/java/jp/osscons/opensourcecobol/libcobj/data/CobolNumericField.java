@@ -954,6 +954,7 @@ public class CobolNumericField extends AbstractCobolField {
             }
             CobolDataStorage d1 = this.getDataStorage();
             CobolDataStorage d2 = field.getDataStorage();
+            boolean isZero = true;
             for (int i = left; i < right; ++i) {
                 final int i1 = firstIndex1 + i + pointIndex1;
                 final int i2 = firstIndex2 + i + pointIndex2;
@@ -978,9 +979,12 @@ public class CobolNumericField extends AbstractCobolField {
                 if (b1 != b2) {
                     return (sign1 * (int) b1) - (sign2 * (int) b2);
                 }
+                if (b1 != '0') {
+                    isZero = false;
+                }
             }
 
-            if (sign1 * sign2 >= 0) {
+            if (isZero || sign1 * sign2 >= 0) {
                 return 0;
             } else if (sign1 > 0) {
                 return 1;
