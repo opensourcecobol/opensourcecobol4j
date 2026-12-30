@@ -1,0 +1,301 @@
+AT_SETUP([ADD/SUBTRACT truncate high-order digits on overflow])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 A PIC 9(2) VALUE 99.
+       01 B PIC S9(2) VALUE -99.
+       01 C PIC 9(2) VALUE 99.
+       01 D PIC S9(2) VALUE -99.
+       01 E PIC 9(2) VALUE 99.
+       01 F PIC S9(2) VALUE -99.
+       01 G PIC 9(2) VALUE 99.
+       01 H PIC S9(2) VALUE -99.
+       01 N PIC 9(2) VALUE 20.
+       01 P PIC 9(2) COMP-3 VALUE 99.
+       01 Q PIC 9(2) COMP VALUE 99.
+       01 L1 PIC S9(2) SIGN LEADING VALUE -19.
+       01 L2 PIC S9(2) SIGN LEADING VALUE -05.
+       01 L3 PIC S9(2) SIGN LEADING VALUE -99.
+       01 L4 PIC S9(2) SIGN LEADING SEPARATE VALUE -99.
+       PROCEDURE DIVISION.
+           ADD 20 TO A.
+           DISPLAY "A: " A.
+           SUBTRACT 20 FROM B.
+           DISPLAY "B: " B.
+           ADD N TO C.
+           DISPLAY "C: " C.
+           SUBTRACT N FROM D.
+           DISPLAY "D: " D.
+           ADD 12345 TO G.
+           DISPLAY "G: " G.
+           SUBTRACT 1 FROM H.
+           DISPLAY "H: " H.
+           ADD 20 TO P.
+           DISPLAY "P: " P.
+           ADD 20 TO Q.
+           DISPLAY "Q: " Q.
+           SUBTRACT 1 FROM L1.
+           DISPLAY "L1: " L1.
+           ADD 6 TO L2.
+           DISPLAY "L2: " L2.
+           SUBTRACT 20 FROM L3.
+           DISPLAY "L3: " L3.
+           SUBTRACT 20 FROM L4.
+           DISPLAY "L4: " L4.
+           ADD 20 TO E
+             ON SIZE ERROR DISPLAY "E: SIZE ERROR"
+           END-ADD.
+           DISPLAY "E: " E.
+           SUBTRACT 20 FROM F
+             ON SIZE ERROR DISPLAY "F: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "F: " F.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} prog.cbl])
+AT_CHECK([java prog], [0],
+[A: 19
+B: -19
+C: 19
+D: -19
+G: 44
+H: +00
+P: 19
+Q: 19
+L1: -20
+L2: +01
+L3: -19
+L4: -19
+E: SIZE ERROR
+E: 99
+F: SIZE ERROR
+F: -99
+])
+
+AT_CLEANUP
+
+AT_SETUP([ADD/SUBTRACT ON SIZE ERROR when the sign changes])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 A  PIC S9(2).
+       01 L  PIC S9(2) SIGN LEADING.
+       01 S  PIC S9(2) SIGN LEADING SEPARATE.
+       01 U  PIC 9(2).
+       01 D  PIC S9V9.
+       01 X  PIC S9(3)V99 COMP-5.
+       01 B  PIC 9(4).
+       01 N  PIC S9(4).
+       PROCEDURE DIVISION.
+      *> 50 - 1000 = -950 does not fit
+           MOVE 50 TO A. MOVE 1000 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "1: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "1: " A.
+      *> 5 - 7 = -2 fits
+           MOVE 5 TO A. MOVE 7 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "2: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "2: " A.
+      *> -50 + 1000 = 950 does not fit
+           MOVE -50 TO A. MOVE 1000 TO B.
+           ADD B TO A
+             ON SIZE ERROR DISPLAY "3: SIZE ERROR"
+           END-ADD.
+           DISPLAY "3: " A.
+      *> 50 + (-149) = -99 fits
+           MOVE 50 TO A. MOVE -149 TO N.
+           ADD N TO A
+             ON SIZE ERROR DISPLAY "4: SIZE ERROR"
+           END-ADD.
+           DISPLAY "4: " A.
+      *> 50 + (-150) = -100 does not fit
+           MOVE 50 TO A. MOVE -150 TO N.
+           ADD N TO A
+             ON SIZE ERROR DISPLAY "5: SIZE ERROR"
+           END-ADD.
+           DISPLAY "5: " A.
+      *> 99 - 100 = -1 fits
+           MOVE 99 TO A. MOVE 100 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "6: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "6: " A.
+      *> 98 - 199 = -101 does not fit
+           MOVE 98 TO A. MOVE 199 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "7: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "7: " A.
+      *> SIGN LEADING: 50 - 1000 does not fit
+           MOVE 50 TO L. MOVE 1000 TO B.
+           SUBTRACT B FROM L
+             ON SIZE ERROR DISPLAY "8: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "8: " L.
+      *> SIGN LEADING SEPARATE: 50 - 1000 does not fit
+           MOVE 50 TO S. MOVE 1000 TO B.
+           SUBTRACT B FROM S
+             ON SIZE ERROR DISPLAY "11: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "11: " S.
+      *> Unsigned: 50 - 1000 does not fit, 5 - 7 stores 2
+           MOVE 50 TO U. MOVE 1000 TO B.
+           SUBTRACT B FROM U
+             ON SIZE ERROR DISPLAY "12: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "12: " U.
+           MOVE 5 TO U. MOVE 7 TO B.
+           SUBTRACT B FROM U
+             ON SIZE ERROR DISPLAY "13: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "13: " U.
+      *> With a decimal part: 0.5 - 10 = -9.5 fits, 0.5 - 20 does not
+           MOVE 0.5 TO D.
+           SUBTRACT 10 FROM D
+             ON SIZE ERROR DISPLAY "14: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "14: " D.
+           MOVE 0.5 TO D.
+           SUBTRACT 20 FROM D
+             ON SIZE ERROR DISPLAY "15: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "15: " D.
+      *> SUBTRACT a literal from a COMP-5 item with a decimal part
+           MOVE 10 TO X.
+           SUBTRACT 1 FROM X.
+           DISPLAY "16: " X.
+      *> Without ON SIZE ERROR the high-order digits are truncated
+           MOVE 50 TO A. MOVE 1000 TO B.
+           SUBTRACT B FROM A.
+           DISPLAY "9: " A.
+           MOVE 98 TO A. MOVE 199 TO B.
+           SUBTRACT B FROM A.
+           DISPLAY "10: " A.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} prog.cbl])
+AT_CHECK([java prog], [0],
+[1: SIZE ERROR
+1: +50
+2: -02
+3: SIZE ERROR
+3: -50
+4: -99
+5: SIZE ERROR
+5: +50
+6: -01
+7: SIZE ERROR
+7: +98
+8: SIZE ERROR
+8: +50
+11: SIZE ERROR
+11: +50
+12: SIZE ERROR
+12: 50
+13: 02
+14: -9.5
+15: SIZE ERROR
+15: +0.5
+16: +009.00
+9: -50
+10: -01
+])
+
+AT_CLEANUP
+
+AT_SETUP([ADD/SUBTRACT with -fnotrunc])
+
+AT_DATA([prog.cbl], [
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. prog.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 A  PIC S9(2).
+       01 B  PIC 9(4).
+       01 P  PIC S9(4) COMP-3.
+       01 TC PIC 9(2).
+       01 SRC PIC X(5) VALUE "A,B,C".
+       01 WA PIC X.
+       01 WB PIC X.
+       01 WC PIC X.
+       PROCEDURE DIVISION.
+      *> Without ON SIZE ERROR the high-order digits are truncated
+           MOVE 50 TO A.
+           ADD -1000 TO A.
+           DISPLAY "1: " A.
+           MOVE -50 TO A.
+           ADD 1000 TO A.
+           DISPLAY "2: " A.
+           MOVE 5 TO A.
+           ADD -7 TO A.
+           DISPLAY "3: " A.
+           MOVE 50 TO A.
+           SUBTRACT 1000 FROM A.
+           DISPLAY "4: " A.
+           MOVE 5 TO A. MOVE 7 TO B.
+           SUBTRACT B FROM A.
+           DISPLAY "5: " A.
+           MOVE 99 TO A.
+           ADD 1 TO A.
+           DISPLAY "6: " A.
+      *> ON SIZE ERROR is still detected
+           MOVE 99 TO A.
+           ADD 1 TO A
+             ON SIZE ERROR DISPLAY "7: SIZE ERROR"
+           END-ADD.
+           DISPLAY "7: " A.
+           MOVE 50 TO A. MOVE 1000 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "8: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "8: " A.
+           MOVE 5 TO A. MOVE 7 TO B.
+           SUBTRACT B FROM A
+             ON SIZE ERROR DISPLAY "9: SIZE ERROR"
+           END-SUBTRACT.
+           DISPLAY "9: " A.
+      *> SUBTRACT from a COMP-3 item
+           MOVE -99 TO P.
+           SUBTRACT -1300 FROM P.
+           DISPLAY "10: " P.
+      *> TALLYING IN wraps around
+           MOVE 98 TO TC.
+           UNSTRING SRC DELIMITED BY "," INTO WA WB WC
+             TALLYING IN TC
+             ON OVERFLOW DISPLAY "11: OVERFLOW"
+             NOT ON OVERFLOW DISPLAY "11: NOT OVERFLOW"
+           END-UNSTRING.
+           DISPLAY "11: " TC.
+           STOP RUN.
+])
+
+AT_CHECK([${COBJ} -fnotrunc prog.cbl])
+AT_CHECK([java prog], [0],
+[1: -50
+2: +50
+3: -02
+4: -50
+5: -02
+6: +00
+7: SIZE ERROR
+7: +99
+8: SIZE ERROR
+8: +50
+9: -02
+10: +1201
+11: NOT OVERFLOW
+11: 01
+])
+
+AT_CLEANUP
