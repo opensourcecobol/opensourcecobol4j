@@ -55,6 +55,48 @@ jobs:
         gh release upload ${{ github.ref_name }} libcobj.jar --clobber
         gh release upload ${{ github.ref_name }} config/default.conf --clobber
 
+  # Publish libcobj to Maven Central as jp.osscons.opensourcecobol:libcobj.
+  # A release on Maven Central cannot be deleted or overwritten, so this runs
+  # only after the GitHub release has been created, like the Docker image.
+  # See the comment on mavenPublishing in libcobj/app/build.gradle.kts.
+  publish-maven-central:
+    needs: create-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: libcobj
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: wrapper
+      # Maven Central rejects a version that has already been published, and a
+      # mismatch would publish libcobj under a wrong version. Fail early instead.
+      - name: Check that the version of libcobj matches the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          if ! grep -qxF "val libcobjVersion = \"${version}\"" app/build.gradle.kts; then
+            echo "::error::libcobjVersion in libcobj/app/build.gradle.kts is not ${version} (tag ${TAG})"
+            exit 1
+          fi
+      - name: Publish to Maven Central
+        # The upload to the Central Portal does not support the configuration cache.
+        run: ./gradlew :app:publishAndReleaseToMavenCentral --no-configuration-cache
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_TOKEN_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_TOKEN_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
+
   # publish libcobj.jar to GitHub Packages
   publish:
     needs: check-workflows
@@ -70,13 +112,14 @@ jobs:
           mv libcobj/* opensourcecobol4j
       - uses: actions/setup-java@v6
         with:
-          java-version: '11'
+          java-version: '21'
           distribution: 'temurin'
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: wrapper
+      # Only to GitHub Packages. Maven Central is the job publish-maven-central.
       - name: Publish package
-        run: ./gradlew publish
+        run: ./gradlew publishAllPublicationsToGitHubPackagesRepository
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
