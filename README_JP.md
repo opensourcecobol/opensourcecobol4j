@@ -144,6 +144,33 @@ $ java HELLO
 HELLO WORLD!
 ```
 
+## Maven Centralからlibcobjを利用する
+
+ランタイムライブラリlibcobjは、リリースのたびに`jp.osscons.opensourcecobol:libcobj`として[Maven Central](https://central.sonatype.com/artifact/jp.osscons.opensourcecobol/libcobj)に公開されます。
+MavenやGradleでビルドするJavaプロジェクトは、opensource COBOL 4Jをインストールしなくても、これを依存関係に加えることで、`cobj`が生成したJavaプログラムをコンパイル・実行したり、Javaから呼び出したりできます。
+
+Maven (`pom.xml`):
+
+```xml
+<dependency>
+  <groupId>jp.osscons.opensourcecobol</groupId>
+  <artifactId>libcobj</artifactId>
+  <version>VERSION</version>
+</dependency>
+```
+
+Gradle (`build.gradle.kts`):
+
+```kotlin
+dependencies {
+    implementation("jp.osscons.opensourcecobol:libcobj:VERSION")
+}
+```
+
+`VERSION`は、COBOLプログラムを変換した`cobj`のバージョンに置き換えてください。
+公開済みのバージョンは[バージョン一覧](https://central.sonatype.com/artifact/jp.osscons.opensourcecobol/libcobj/versions)で確認できます。Maven Centralへの公開を始める前のリリースは含まれません。
+`make install`でインストールされる`libcobj.jar`やGitHubのリリースに添付される`libcobj.jar`は依存ライブラリを同梱していますが、Maven Centralのものはlibcobj本体だけを含みます。依存ライブラリ(PostgreSQLのJDBCドライバやSQLite JDBCなど)はMavenやGradleが自動的にダウンロードします。
+
 ## 使い方
 コンパイルします。
 ```bash
