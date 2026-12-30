@@ -2639,7 +2639,7 @@ static cb_tree cb_build_optim_sub(cb_tree v, cb_tree n) {
       }
     }
   }
-  return cb_build_funcall_2("cob_sub_int", v, cb_build_cast_integer(n));
+  return cb_build_method_call_2("subInt", v, cb_build_cast_integer(n));
 }
 
 cb_tree cb_build_add(cb_tree v, cb_tree n, cb_tree round_opt) {
